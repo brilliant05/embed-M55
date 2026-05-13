@@ -54,8 +54,8 @@ MEMORY
 {
     m55_data_INTERNAL : ORIGIN = 0x20000000, LENGTH = 0x00040000
     m55_code_INTERNAL : ORIGIN = 0x00000000, LENGTH = 0x00040000
-    m55_nvm : ORIGIN = 0x60580000, LENGTH = 0x00800000
-    m55_trailer : ORIGIN = 0x60D80000, LENGTH = 0x00040000
+    m55_nvm : ORIGIN = 0x60580000, LENGTH = 0x00A00000
+    m55_trailer : ORIGIN = 0x60F80000, LENGTH = 0x00040000
     m55_hyperram : ORIGIN = 0x64200000, LENGTH = 0x00200000
     m33_m55_shared_hyperram : ORIGIN = 0x64400000, LENGTH = 0x00C00000
     m55_code_secondary : ORIGIN = 0x26000000, LENGTH = 0x00060000
@@ -189,6 +189,11 @@ SECTIONS
         KEEP(*(SORT(.rti_fn*)))
         __rt_init_end = .;
 
+        . = ALIGN(4);
+        __usbh_class_info_start__ = .;
+        KEEP(*(.usbh_class_info))
+        __usbh_class_info_end__ = .;
+
         __text_end = .;
         _etext = .;
         _estack = .;
@@ -255,6 +260,11 @@ SECTIONS
         LONG (LOADADDR(.app_code_socmem)) /* From load address in ext flash  */
         LONG (ADDR(.app_code_socmem))     /* To run address in SOCMEM  */
         LONG (SIZEOF(.app_code_socmem)/4) /* Size in words */
+
+        /* UVC stream object RAM (optional; empty if no prebuilt stream lib) */
+        LONG(LOADADDR(.cy_uvc_stream_data))
+        LONG(ADDR(.cy_uvc_stream_data))
+        LONG(SIZEOF(.cy_uvc_stream_data)/4)
 
         __copy_table_end__ = .;
     } > m55_nvm_sel
@@ -384,7 +394,68 @@ SECTIONS
         __noinit_end__ = .;
     } > m55_data_INTERNAL
 
-    /* A section for non-initialized data memory */
+    __StackTop = ORIGIN(m55_data_INTERNAL) + LENGTH(m55_data_INTERNAL);
+    __StackLimit = __StackTop - __StackSize;
+    PROVIDE(__stack = __StackTop);
+
+    /* DTCM holds .data/.noinit and MSP stack only; .bss lives in SoC SRAM to avoid 256KB DTCM overflow. */
+    ASSERT(
+      __StackLimit >= __noinit_end__,
+      "Error: m55_data_INTERNAL region overflowed with stack. Ensure that the stack size is within the available RAM."
+    )
+
+    /* UVC stream .cy_socmem_data isolated in shared HyperRAM (DMA-capable per BSP USB glue). */
+    .cy_uvc_stream_data :
+    {
+        . = ALIGN(4);
+        KEEP(*libusbh_uvc_stream.a:usbh_uvc_stream.o(.cy_socmem_data))
+        . = ALIGN(4);
+    } > m33_m55_shared_hyperram_sel AT > m55_nvm_sel
+
+    /* A section for SOC memory data */
+    .cy_socmem_data :
+    {
+        . = ALIGN(4);
+        KEEP(*(EXCLUDE_FILE(*libusbh_uvc_stream.a:usbh_uvc_stream.o) .cy_socmem_data))
+
+        . = ALIGN(4);
+
+    }  > m55_data_secondary AT > m55_nvm_sel
+
+    /* ML weights in M55 NVM (XIP); avoids ~1.7MB copy into SoCMEM. */
+    .cy_ml_model_data :
+    {
+        . = ALIGN(16);
+        __cy_ml_model_data_start__ = .;
+        KEEP(*(.cy_ml_model_data))
+        . = ALIGN(16);
+        __cy_ml_model_data_end__ = .;
+    } > m55_nvm_sel
+    __cy_ml_model_data_load_start__ = LOADADDR(.cy_ml_model_data);
+    __cy_ml_model_data_load_end__ = LOADADDR(.cy_ml_model_data) + SIZEOF(.cy_ml_model_data);
+
+    .cy_ml_arena_data (NOLOAD) :
+    {
+        . = ALIGN(16);
+        KEEP(*(.cy_ml_arena_data))
+        . = ALIGN(16);
+    } > m33_m55_shared_hyperram_sel
+
+    .cy_ml_input_data (NOLOAD) :
+    {
+        . = ALIGN(16);
+        KEEP(*(.cy_ml_input_data))
+        . = ALIGN(16);
+    } > m33_m55_shared_hyperram_sel
+
+    .cy_uvc_rgb565_data (NOLOAD) :
+    {
+        . = ALIGN(16);
+        KEEP(*(.cy_uvc_rgb565_data))
+        . = ALIGN(16);
+    } > m33_m55_shared_sel
+
+    /* Uninitialized globals in SoC SRAM (see DTCM ASSERT above). */
     .bss(NOLOAD) :
     {
         . = ALIGN(4);
@@ -394,30 +465,8 @@ SECTIONS
         *(COMMON)
 
         . = ALIGN(4);
-        _sstack = .;
-
         __bss_end__ = .;
-    } > m55_data_INTERNAL
-
-    __StackTop = ORIGIN(m55_data_INTERNAL) + LENGTH(m55_data_INTERNAL);
-    __StackLimit = __StackTop - __StackSize;
-    PROVIDE(__stack = __StackTop);
-
-    /* Check if .data + .noinit + .bss + stack exceeds RAM limit in region m55_data_INTERNAL */
-    ASSERT(
-      __StackLimit >= __bss_end__,
-      "Error: m55_data_INTERNAL region overflowed with stack. Ensure that the stack size is within the available RAM."
-    )
-
-    /* A section for SOC memory data */
-    .cy_socmem_data :
-    {
-        . = ALIGN(4);
-        KEEP(*(.cy_socmem_data))
-
-        . = ALIGN(4);
-
-    }  > m55_data_secondary AT > m55_nvm_sel
+    } > m55_data_secondary_sel
 
     /* A section for the heap memory */
     .heap(NOLOAD) :

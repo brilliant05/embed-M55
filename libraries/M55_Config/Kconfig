@@ -76,6 +76,10 @@ menu "Onboard Peripheral Drivers"
         select RT_USING_CPLUSPLUS
         select RT_USING_SEMAPHORE
         select RT_USING_MUTEX
+        select RT_USING_CHERRYUSB
+        select RT_CHERRYUSB_HOST
+        select RT_CHERRYUSB_HOST_DWC2_INFINEON
+        select RT_CHERRYUSB_HOST_VIDEO
 
     config BSP_USING_LSM6DS3
         bool "Enable LSM6DS3"
