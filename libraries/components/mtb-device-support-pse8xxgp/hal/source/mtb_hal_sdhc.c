@@ -64,7 +64,7 @@ extern "C"
 
 #define _MTB_HAL_SDXX_MHZ(x)                              (((uint32_t)(x)) * 1000UL * 1000UL)
 
-#define _MTB_HAL_SDHC_RW_RETRY_CYCLES                     (1000u)     /* Number of cycles for
+#define _MTB_HAL_SDHC_RW_RETRY_CYCLES                     (8000u)     /* Number of cycles for
                                                                          read/write operation
                                                                          complete */
 #define _MTB_HAL_SDHC_BLOCK_SIZE                          (512U)      /* The block size for
@@ -303,7 +303,7 @@ bool _mtb_hal_sdhc_is_busy(const _mtb_hal_sdxx_t* sdxx)
     {
         busy_status = false;
     }
-    return busy_status || (_MTB_HAL_SDXX_NOT_RUNNING != sdxx->data_transfer_status);
+    return busy_status;
 }
 
 
@@ -603,8 +603,7 @@ static cy_en_sd_host_status_t _mtb_hal_sdxx_polltransfercomplete(_mtb_hal_sdxx_t
          * the signalling byte to be set.
          */
         status = Cy_SD_Host_GetNormalInterruptStatus(sdxx->base);
-        if ((CY_SD_HOST_XFER_COMPLETE == (CY_SD_HOST_XFER_COMPLETE & status)) ||
-            (sdxx->is_sdio ? !_mtb_hal_sdio_is_busy(sdxx) : !_mtb_hal_sdhc_is_busy(sdxx)))
+        if (CY_SD_HOST_XFER_COMPLETE == (CY_SD_HOST_XFER_COMPLETE & status))
         {
             /* Transfer complete */
             result = CY_SD_HOST_SUCCESS;
@@ -689,8 +688,7 @@ static cy_rslt_t _mtb_hal_sdxx_waitfor_transfer_complete(_mtb_hal_sdxx_t* sdxx)
     #endif // if defined(CY_RTOS_AWARE) || defined(COMPONENT_RTOS_AWARE)
     result = (cy_rslt_t)_mtb_hal_sdxx_polltransfercomplete(sdxx, _MTB_HAL_SDHC_RW_TIMEOUT_US);
     #if defined(CY_RTOS_AWARE) || defined(COMPONENT_RTOS_AWARE)
-}
-
+    }
 
     #endif
 
@@ -1080,11 +1078,6 @@ static cy_rslt_t _mtb_hal_sdhc_async_transfer(mtb_hal_sdhc_t* obj, uint32_t addr
     dataConfig->enReliableWrite = false;
     dataConfig->enableDma = true;
 
-    #if defined(CORE_NAME_CM55_0)
-    SCB_CleanDCache_by_Addr((void*)dataConfig->data,
-                            (uint32_t)(dataConfig->numberOfBlocks * _MTB_HAL_SDHC_BLOCK_SIZE));
-    #endif
-
     /* First clear out the transfer and command complete statuses */
     Cy_SD_Host_ClearNormalInterruptStatus(sdxx->base,
                                           (CY_SD_HOST_XFER_COMPLETE | CY_SD_HOST_CMD_COMPLETE));
@@ -1110,11 +1103,6 @@ static cy_rslt_t _mtb_hal_sdhc_async_transfer(mtb_hal_sdhc_t* obj, uint32_t addr
             sdxx->data_transfer_status = _MTB_HAL_SDXX_NOT_RUNNING;
         }
     }
-
-    #if defined(CORE_NAME_CM55_0)
-    SCB_InvalidateDCache_by_Addr((void*)dataConfig->data,
-                                 (uint32_t)(dataConfig->numberOfBlocks * _MTB_HAL_SDHC_BLOCK_SIZE));
-    #endif
 
     return result;
 }
@@ -1358,6 +1346,11 @@ cy_rslt_t mtb_hal_sdhc_config_data_transfer(mtb_hal_sdhc_t* obj,
     sdxx->adma_descriptor_tbl[1] = (uint32_t)data_config->data_ptr;
     dataConfig.data = (uint32_t*)&sdxx->adma_descriptor_tbl[0]; /* The address of the ADMA
                                                                    descriptor table. */
+    #endif
+
+    /* CM55: ADMA2 descriptor is in cached SRAM; SDHC DMA reads it — must write-back before start. */
+    #if defined(__DCACHE_PRESENT) && (__DCACHE_PRESENT == 1U)
+    SCB_CleanDCache_by_Addr((void *)sdxx->adma_descriptor_tbl, (int32_t)sizeof(sdxx->adma_descriptor_tbl));
     #endif
 
     return (cy_rslt_t)Cy_SD_Host_InitDataTransfer(sdxx->base, &dataConfig);
@@ -1931,13 +1924,6 @@ static cy_rslt_t _mtb_hal_sdio_host_transfer_async(mtb_hal_sdio_t* obj,
     data_config.enReliableWrite     = false;
     data_config.enableDma           = true;
 
-    #if defined (__DCACHE_PRESENT) && (__DCACHE_PRESENT == 1U)
-    if (direction == MTB_HAL_SDIO_XFER_TYPE_WRITE)
-    {
-        SCB_CleanDCache_by_Addr((void*)data, length);
-    }
-    #endif
-
     do
     {
         /* Add SDIO Error Handling
@@ -2014,11 +2000,12 @@ static cy_rslt_t _mtb_hal_sdio_host_transfer_async(mtb_hal_sdio_t* obj,
         sdxx->adma_descriptor_tbl[1] = (uint32_t)data;
         /* The address of the ADMA descriptor table. */
         data_config.data = (uint32_t*)&(sdxx->adma_descriptor_tbl[0]);
-        #if defined (__DCACHE_PRESENT) && (__DCACHE_PRESENT == 1U)
-        SCB_CleanDCache_by_Addr((void*)sdxx->adma_descriptor_tbl,
-                                sizeof(sdxx->adma_descriptor_tbl));
-        #endif
         #endif // if defined(CORE_NAME_CM55_0)
+
+        /* CM55: ADMA2 descriptor in cached SRAM — SDHC DMA must see coherent contents. */
+        #if defined(__DCACHE_PRESENT) && (__DCACHE_PRESENT == 1U)
+        SCB_CleanDCache_by_Addr((void *)sdxx->adma_descriptor_tbl, (int32_t)sizeof(sdxx->adma_descriptor_tbl));
+        #endif
 
         result = _mtb_hal_sdxx_prepare_for_transfer(sdxx);
 
