@@ -64,10 +64,16 @@ if GetDepend(['RT_USING_HWTIMER']):
 
 path = [cwd + '/include']
 
+local_hal_cflags = ''
+
 # if GetDepend(['SOC_SERIES_IFX_PSOCE84']):
 #     path += [cwd + '/COMPONENT_CAT1D/include']
 #     path += [cwd + '/COMPONENT_CAT1D/include/pin_packages']
 #     path += [cwd + '/COMPONENT_CAT1D/include/triggers']
 
-group = DefineGroup('Libraries', src, depend=[''], CPPPATH=path)
+hal_kw = {'depend': [''], 'CPPPATH': path}
+# Do not strip(): LOCAL_CFLAGS must stay separated from the previous token (e.g. -gdwarf-2).
+if local_hal_cflags:
+    hal_kw['LOCAL_CFLAGS'] = local_hal_cflags
+group = DefineGroup('Libraries', src, **hal_kw)
 Return('group')

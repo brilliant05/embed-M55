@@ -244,10 +244,18 @@ static rt_err_t cy_sdio_send_command(struct cy_pse_sdio *sdio, struct rt_mmcsd_c
 
         if (!sdio->bounce_buf || sdio->bounce_size < total_bytes)
         {
+            if (total_bytes > CY_SDIO_ADMA_MAX_LEN)
+            {
+                LOG_E("bounce need %u > max %u", (unsigned)total_bytes, (unsigned)CY_SDIO_ADMA_MAX_LEN);
+                err = -RT_EINVAL;
+                goto exit;
+            }
+
             if (sdio->bounce_buf)
             {
                 rt_free_align(sdio->bounce_buf);
             }
+
             sdio->bounce_buf = rt_malloc_align(total_bytes, CY_SDIO_BOUNCE_ALIGN);
             if (!sdio->bounce_buf)
             {
@@ -255,6 +263,7 @@ static rt_err_t cy_sdio_send_command(struct cy_pse_sdio *sdio, struct rt_mmcsd_c
                 err = -RT_ENOMEM;
                 goto exit;
             }
+
             sdio->bounce_size = total_bytes;
         }
 
@@ -760,6 +769,7 @@ struct cy_pse_sdio *sdio_host_create(const struct cy_pse_sdio_hw_desc *hw_desc)
 
     sdio->bounce_size = CY_SDIO_ADMA_MAX_LEN;
     sdio->bounce_buf = rt_malloc_align(sdio->bounce_size, CY_SDIO_BOUNCE_ALIGN);
+
     if (!sdio->bounce_buf)
     {
         rt_free(sdio);
@@ -771,6 +781,7 @@ struct cy_pse_sdio *sdio_host_create(const struct cy_pse_sdio_hw_desc *hw_desc)
     if (!sdio->host)
     {
         rt_free_align(sdio->bounce_buf);
+
         rt_free(sdio);
         LOG_E("alloc host fail");
         return NULL;
@@ -856,6 +867,7 @@ fail:
     {
         rt_free_align(sdio->bounce_buf);
     }
+
     mmcsd_free_host(sdio->host);
     rt_free(sdio);
     return NULL;
