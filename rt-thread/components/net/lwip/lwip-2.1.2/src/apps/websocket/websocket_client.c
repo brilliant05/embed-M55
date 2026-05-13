@@ -151,15 +151,28 @@ wsock_init(wsock_state_t *pws, int ssl_enabled, int ping_enabled, wsapp_fn messa
         // Client TLS config may optionally take a certificate authority and
         // certificate length.  For now, we do not have this.
         pws->pconf = altcp_tls_create_config_client(cert, cert_len);
-        LWIP_ASSERT("pconf != NULL", pws->pconf != NULL);
+        if (pws->pconf == NULL)
+        {
+            return ERR_MEM;
+        }
 
-        // Allocate the TLS protocol control block.
+        /* Allocate the TLS protocol control block. */
         pws->pcb = altcp_tls_new(pws->pconf, IPADDR_TYPE_ANY);
     }
-    else // Allocate a non-SSL TCP protocol control block.
+    else /* Allocate a non-SSL TCP protocol control block. */
+    {
         pws->pcb = altcp_new(NULL);
+    }
 
-    LWIP_ASSERT("pws->pcb != NULL", pws->pcb != NULL);
+    if (pws->pcb == NULL)
+    {
+        if (pws->pconf != NULL)
+        {
+            altcp_tls_free_config(pws->pconf);
+            pws->pconf = NULL;
+        }
+        return ERR_MEM;
+    }
 
     // Generate a websocket key for the session - needed for both SSL and non-SSL.
     memset(keybuf, 0, sizeof(keybuf));

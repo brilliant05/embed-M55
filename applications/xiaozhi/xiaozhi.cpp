@@ -6,6 +6,7 @@
  * Change Logs:
  * Date           Author       Notes
  * 2025-12-14     RT-Thread    First version
+ * 2026-05-12     integration  Reconnect: always wsock_close when pcb set; check wsock_init; no tcp_pcb cast on TLS pcb.
  */
 
 #include "xiaozhi.h"
@@ -796,35 +797,15 @@ void reconnect_websocket(void)
 
     while (retry-- > 0)
     {
-        /* Check WebSocket TCP state, avoid reconnect at bad times */
+        /* With TLS, pws->pcb is altcp (not raw tcp_pcb): casting to tcp_pcb for ->state is UB and
+         * produced garbage "state" values. If pcb was CLOSED/CLOSE_WAIT we skipped wsock_close,
+         * then memset leaked the PCB and wsock_init could fail → wsock_connect asserted pcb!=NULL. */
         if (g_app.ws.clnt.pcb != RT_NULL)
         {
-            LOG_D("WebSocket PCB exists, current state: %d\n", g_app.ws.clnt.pcb->state);
-
-            /* Clean up only when state is abnormal */
-            if (((struct tcp_pcb *)g_app.ws.clnt.pcb)->state != CLOSED && ((struct tcp_pcb *)g_app.ws.clnt.pcb)->state != CLOSE_WAIT)
-            {
-                LOG_I("Cleaning up WebSocket connection in state %d\n", g_app.ws.clnt.pcb->state);
-
-                /* Reset connection flag first, avoid reconnect callback interference */
-                g_app.ws.is_connected = 0;
-
-                /* Try normal close */
-                err_t close_result = wsock_close(&g_app.ws.clnt, WSOCK_RESULT_LOCAL_ABORT, ERR_OK);
-                LOG_D("wsock_close result: %d\n", close_result);
-
-                /* Give system time to clean up resources - reduced from 2000ms */
-                rt_thread_mdelay(500);
-
-                /* Check if closed successfully */
-                if (g_app.ws.clnt.pcb != RT_NULL && ((struct tcp_pcb *)g_app.ws.clnt.pcb)->state != CLOSED)
-                {
-                    LOG_W("WebSocket PCB still exists after close, forcing cleanup\n");
-                    /* Force cleanup - reduced delay */
-                    rt_thread_mdelay(100);
-                    memset(&g_app.ws.clnt, 0, sizeof(wsock_state_t));
-                }
-            }
+            g_app.ws.is_connected = 0;
+            err_t close_result = wsock_close(&g_app.ws.clnt, WSOCK_RESULT_LOCAL_ABORT, ERR_OK);
+            LOG_D("wsock_close before reconnect: %d\n", close_result);
+            rt_thread_mdelay(500);
         }
 
         /* Ensure connection state reset */
@@ -846,7 +827,14 @@ void reconnect_websocket(void)
         /* Ensure WebSocket struct fully cleaned */
         memset(&g_app.ws.clnt, 0, sizeof(wsock_state_t));
 
-        wsock_init(&g_app.ws.clnt, 1, 1, my_wsapp_fn);
+        result = wsock_init(&g_app.ws.clnt, 1, 1, my_wsapp_fn);
+        if (result != ERR_OK)
+        {
+            LOG_E("wsock_init failed: %d, retry %u\n", result, (unsigned)retry);
+            uint32_t delay_ms = RETRY_DELAY_BASE_MS + (10 - retry) * RETRY_DELAY_INCREMENT_MS;
+            rt_thread_mdelay(delay_ms);
+            continue;
+        }
         result = wsock_connect(&g_app.ws.clnt, MAX_WSOCK_HDR_LEN,
                                XIAOZHI_HOST, XIAOZHI_WSPATH,
                                LWIP_IANA_PORT_HTTPS, XIAOZHI_TOKEN, NULL,
@@ -1588,12 +1576,12 @@ void xiaozhi_ws_connect(void)
             continue;
         }
 
-        /* Ensure WebSocket in correct state */
-        if (g_app.ws.clnt.pcb != RT_NULL && ((struct tcp_pcb *)g_app.ws.clnt.pcb)->state != CLOSED)
+        /* With TLS, pcb is altcp — do not cast to tcp_pcb for ->state. Always close if set. */
+        if (g_app.ws.clnt.pcb != RT_NULL)
         {
             LOG_D("Cleaning up existing WebSocket connection\n");
             wsock_close(&g_app.ws.clnt, WSOCK_RESULT_LOCAL_ABORT, ERR_OK);
-            rt_thread_mdelay(200); /* Reduced cleanup delay */
+            rt_thread_mdelay(200);
         }
 
         if (!g_app.ws.sem)
@@ -1612,7 +1600,13 @@ void xiaozhi_ws_connect(void)
             }
         }
 
-        wsock_init(&g_app.ws.clnt, 1, 1, my_wsapp_fn);
+        err = wsock_init(&g_app.ws.clnt, 1, 1, my_wsapp_fn);
+        if (err != ERR_OK)
+        {
+            LOG_E("wsock_init failed: %d\n", err);
+            rt_thread_mdelay(500);
+            continue;
+        }
         char *client_id = get_client_id();
         err = wsock_connect(&g_app.ws.clnt, MAX_WSOCK_HDR_LEN,
                             XIAOZHI_HOST, XIAOZHI_WSPATH,
