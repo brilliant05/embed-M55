@@ -44,6 +44,9 @@
 #if defined(CY_RTOS_AWARE)
 #include "cyabs_rtos.h"
 #include "cyabs_rtos_impl.h"
+#if defined(__RTTHREAD__)
+#include <rtthread.h>
+#endif
 #endif
 
 void u55_irq_handler(void);
@@ -370,32 +373,28 @@ int ethosu_semaphore_take(void *sem, uint64_t timeout)  {return mtb_ml_sem_take(
 void ethosu_semaphore_destroy(void *sem) { mtb_ml_sem_destroy(sem); }
 
 /**
- * \brief : Give Ethos-U semaphore using API of RTOS abstraction.
+ * \brief : Give Ethos-U semaphore.
+ *
+ * RT-Thread: ethosu_semaphore_create uses mtb_ml_sem_create() -> rt_sem_t; must not use cy_rtos (FreeRTOS queue).
+ * Other RTOS: use cy_rtos_set_semaphore. Driver may over-give; tolerate overflow-style errors where applicable.
  *
  * \param[in]   sem  : Ethos-U semaphore handle to give
  */
 int ethosu_semaphore_give(void *sem)
 {
+#if defined(__RTTHREAD__)
+    rt_err_t ret = rt_sem_release((rt_sem_t)sem);
+
+    if ((ret == RT_EOK) || (ret == -RT_EFULL))
+    {
+        return 0;
+    }
+
+    return -1;
+#else
     cy_semaphore_t *handle = (cy_semaphore_t *)sem;
 
     return (int)cy_rtos_set_semaphore(handle, 0 != __get_IPSR());
-
-    /* The ethosu_driver has the bad habit of using the ethosu_semaphore in an unusual way:
-     *
-     * When the ethosu driver is reserved, ethosu_semaphore does not maintain
-     * the number of free EthosU hardware and software driver resources.
-     * (This is done by ethosu_find_and_reserve_driver() which has its own list of drivers.)
-     * Instead, taking ethosu_semaphore just yields to the RTOS in case there is no free driver (and hardware) available.
-     *
-     * When the driver is released, ethosu_semaphore is given irrespective of whether it was taken or not.
-     * This leads to an overflow in the semaphore counter and an error return code from xSemaphoreGive() of FreeRTOS.
-     * In their code example at
-     * https://review.mlplatform.org/plugins/gitiles/ml/ethos-u/ethos-u-core-platform/+/refs/heads/master/applications/freertos/main.cpp
-     * Arm ignores this error code with the justification that the overflow 'does not affect the application correctness.'
-     *
-     * If ethosu_semaphore was used according to its natural purpose of managing the resources,
-     * the overflow would not occur. This would clearly be the better solution but it
-     * requires changing the ethosu_driver implementation. So, we follow the Arm approach here...
-     */
+#endif
 }
 #endif /* defined(CY_RTOS_AWARE) */

@@ -18,6 +18,7 @@ if not GetDepend(['BSP_USING_DEEPCRAFT_AI']):
 
 src = [
     'src/uvc_ai.c',
+    'src/mtb_ml_rtthread_ipc.c',
     'model/model.c',
     'third_party/ml-middleware/source/mtb_ml.c',
     'third_party/ml-middleware/source/mtb_ml_utils.c',
@@ -55,8 +56,9 @@ cpp_defines = [
     'ML_IMAGIMOB_CM55',
     'MODEL_NAME=OBJECT_DETECT',
     'TF_LITE_STATIC_MEMORY',
-    'CY_ML_MODEL_MEM=.cy_socmem_data',
-    'CY_ML_ARENA_MEM=.cy_socmem_data',
+    'CY_ML_MODEL_MEM=.cy_ml_model_data',
+    'CY_ML_ARENA_MEM=.cy_ml_arena_data',
+    'CY_ML_WORKING_MEM=.cy_ml_arena_data',
 ]
 
 local_arch_flags = ' -mcpu=cortex-m55 -mthumb -mfloat-abi=hard -mfpu=fpv5-d16 -march=armv8.1-m.main+fp.dp+mve'

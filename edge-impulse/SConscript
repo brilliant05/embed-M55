@@ -1,7 +1,12 @@
-﻿from building import *
+from building import *
 import os
 
 cwd = GetCurrentDir()
+
+# DeepCraft vision links its own TFLM stack; building Edge Impulse CMSIS-NN/TFLM in parallel breaks M55/MVE flags.
+if GetDepend(['BSP_USING_DEEPCRAFT_AI']):
+    group = []
+    Return('group')
 
 # Edge Impulse SDK relative path (for source files)
 EI_SDK_REL = 'edge-impulse-sdk'

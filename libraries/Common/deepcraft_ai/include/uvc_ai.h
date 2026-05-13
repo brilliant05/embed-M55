@@ -11,9 +11,9 @@ extern "C" {
 #define UVC_AI_CAMERA_HEIGHT     240U
 #define UVC_AI_IMAGE_WIDTH       320U
 #define UVC_AI_IMAGE_HEIGHT      320U
-#define UVC_AI_NUM_CLASSES       3U
+#define UVC_AI_NUM_CLASSES       2U
 #define UVC_AI_MAX_CLASS_LEN     10U
-#define UVC_AI_MAX_PREDICTIONS   5U
+#define UVC_AI_MAX_PREDICTIONS   16U
 #define UVC_AI_FRAMES_TO_SKIP    4U
 
 typedef struct {

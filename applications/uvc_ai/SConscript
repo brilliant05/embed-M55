@@ -1,0 +1,12 @@
+from building import *
+import os
+
+cwd = GetCurrentDir()
+xiaozhi_root = os.path.abspath(os.path.join(cwd, '..', 'xiaozhi'))
+deepcraft_inc = os.path.abspath(os.path.join(cwd, '..', '..', 'libraries', 'Common', 'deepcraft_ai', 'include'))
+path = [cwd, deepcraft_inc, xiaozhi_root + '/ui']
+src = Glob('*.c')
+
+group = DefineGroup('uvc_ai_app', src, depend=['BSP_USING_DEEPCRAFT_AI'], CPPPATH=path)
+
+Return('group')

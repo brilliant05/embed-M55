@@ -8,6 +8,7 @@
  */
 
 #include <rtthread.h>
+#include <rtconfig.h>
 #include <string.h>
 #include <board.h>
 #include "cy_graphics.h"
@@ -27,7 +28,8 @@
 #define LCD_BUF_SIZE        (LCD_STRIDE * LCD_H * LCD_BITS_PER_PIXEL / 8U)
 
 #define UVC_ITCM_SECTION __attribute__((section(".cy_itcm")))
-#define UVC_DTCM_SECTION __attribute__((section(".cy_dtcm")))
+/* Default .bss is zeroed by __zero_table__; .cy_dtcm NOBITS in DTCM is not cleared when .bss lives in SoC SRAM. */
+#define UVC_DTCM_SECTION
 #define UVC_SHARED_SECTION __attribute__((section(".m33_m55_shared_hyperram")))
 #define UVC_RGB565_STAGE_SECTION __attribute__((section(".cy_uvc_rgb565_data")))
 
@@ -1055,12 +1057,18 @@ static UVC_ITCM_SECTION rt_err_t uvc_display_hw_init(void)
         return RT_EOK;
     }
 
-    /* LCD driver is responsible for GFXSS/panel initialization. */
     memset(&g_uvc_gfx_context, 0, sizeof(g_uvc_gfx_context));
 
     lcd_fb = (uint16_t *)graphics_buffer;
     lcd_fb_size = LCD_BUF_SIZE;
+#if defined(BSP_USING_XiaoZhi)
+    /*
+     * LVGL (xz_ui) owns graphics_buffer; clearing the full framebuffer here corrupts
+     * the live UI/GFXSS state and can fault later with bogus addresses.
+     */
+#else
     memset(lcd_fb, 0, lcd_fb_size);
+#endif
 
     g_uvc_lcd_hw_ready = RT_TRUE;
     return uvc_display_flush(RT_NULL);
@@ -1137,8 +1145,10 @@ static UVC_ITCM_SECTION void uvc_display_sync_background(void)
             return;
         }
 
+#if !defined(BSP_USING_XiaoZhi)
         memset(lcd_fb, 0, lcd_fb_size);
         (void)uvc_display_flush(RT_NULL);
+#endif
 
         g_uvc_display_ctx.background_synced = RT_TRUE;
     }

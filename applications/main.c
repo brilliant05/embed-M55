@@ -11,7 +11,6 @@
 #include <rtthread.h>
 #include <rtdevice.h>
 #include <board.h>
-
 /*****************************************************************************
  * Macro Definitions
  *****************************************************************************/
@@ -31,6 +30,10 @@
 extern void xiaozhi_ui_init(void);
 extern rt_err_t xiaozhi_ui_wait_ready(rt_int32_t timeout);
 extern void wifi_manager_init(void);
+#ifdef BSP_USING_DEEPCRAFT_AI
+#include "cy_device_headers_ns.h"
+#include "usbh_core.h"
+#endif
 
 /*****************************************************************************
  * Main Entry
@@ -51,6 +54,12 @@ int main(void)
 
     /* Initialize WiFi manager */
     wifi_manager_init();
+#ifdef BSP_USING_DEEPCRAFT_AI
+    if (usbh_initialize(0, USBHS_BASE, RT_NULL) != 0)
+    {
+        LOG_W("usbh_initialize failed");
+    }
+#endif
 #endif
     return 0;
 }

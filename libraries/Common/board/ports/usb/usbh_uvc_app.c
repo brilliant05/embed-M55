@@ -5,10 +5,17 @@
 
 #include <rtthread.h>
 #include <rtdevice.h>
+#include <string.h>
 #include "usbh_uvc_stream.h"
 
 #ifdef BSP_USING_DEEPCRAFT_AI
 #include "uvc_ai_app.h"
+
+static int uvc_ensure_usb_host_init(void)
+{
+    (void)0;
+    return 0;
+}
 #else
 static void uvc_ai_app_enforce_mode(uint8_t *fmt, uint16_t *width, uint16_t *height)
 {
@@ -31,6 +38,11 @@ static void uvc_ai_app_process_frame(const struct usbh_videoframe *frame)
 
 static void uvc_ai_app_stop(void)
 {
+}
+
+static int uvc_ensure_usb_host_init(void)
+{
+    return 0;
 }
 #endif
 
@@ -103,6 +115,7 @@ void usbh_video_run(struct usbh_video *video_class)
 
 void usbh_video_stop(struct usbh_video *video_class)
 {
+    (void)video_class;
     USB_LOG_INFO("UVC device disconnected\r\n");
     usbh_video_stream_stop();
     uvc_app_running = 0;
@@ -185,7 +198,19 @@ static void uvc_frame_thread_entry(void *arg)
         if (ret < 0)
             continue;
 
+        if ((frame == RT_NULL) || (frame->frame_buf == RT_NULL) ||
+            (frame->frame_bufsize == 0U) || (frame->frame_size == 0U) ||
+            (frame->frame_size > frame->frame_bufsize)) {
+            USB_LOG_WRN("UVC bogus frame, skip\r\n");
+            continue;
+        }
+
         uvc_frame_keep_latest(&frame);
+
+        if ((frame == RT_NULL) || (frame->frame_buf == RT_NULL) ||
+            (frame->frame_size > frame->frame_bufsize)) {
+            continue;
+        }
 
         frame_count++;
         if ((frame_count % 30) == 1) {
@@ -220,6 +245,12 @@ static int cmd_usbh_uvc_start(int argc, char **argv)
     uint32_t frame_bufsize = UVC_FRAME_BUF_SIZE;
     int ret;
 
+    ret = uvc_ensure_usb_host_init();
+    if (ret != 0)
+    {
+        return ret;
+    }
+
     if (uvc_app_running) {
         USB_LOG_WRN("UVC already running, stop first\r\n");
         return -1;
@@ -249,12 +280,13 @@ static int cmd_usbh_uvc_start(int argc, char **argv)
         frame_bufsize = yuyv_size;
     }
 
-    /* initialise frame pool */
-    {
-        for (uint32_t i = 0; i < UVC_FRAME_BUF_COUNT; i++) {
-            frame_pool[i].frame_buf = frame_buffer[i];
-            frame_pool[i].frame_bufsize = frame_bufsize;
-        }
+    /* initialise frame pool (frame_size/format were uninitialized → bogus dequeue) */
+    memset(frame_pool, 0, sizeof(frame_pool));
+    for (uint32_t i = 0; i < UVC_FRAME_BUF_COUNT; i++) {
+        frame_pool[i].frame_buf = frame_buffer[i];
+        frame_pool[i].frame_bufsize = frame_bufsize;
+        frame_pool[i].frame_format = fmt;
+        frame_pool[i].frame_size = 0U;
     }
 
     uvc_cam_w = w;
@@ -268,6 +300,9 @@ static int cmd_usbh_uvc_start(int argc, char **argv)
         return ret;
     }
 
+    /* Register stream before consumer threads dequeue (reduces races if host stack errors). */
+    usbh_video_stream_start(w, h, fmt);
+
     uvc_app_running = 1;
 
     /* spawn helper threads */
@@ -280,9 +315,6 @@ static int cmd_usbh_uvc_start(int argc, char **argv)
     t = rt_thread_create("uvc_frm", uvc_frame_thread_entry, NULL,
                          65536, 22, 10);
     if (t) rt_thread_startup(t);
-
-    /* start the video stream (frames are queued inside stream_start) */
-    usbh_video_stream_start(w, h, fmt);
 
     return 0;
 }
