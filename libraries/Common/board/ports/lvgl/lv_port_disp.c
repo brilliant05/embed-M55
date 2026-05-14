@@ -1,21 +1,25 @@
 /*******************************************************************************
-#include <packages/lvgl_9.2.0/src/draw/sw/lv_draw_sw.h>
-* File Name        : lv_port_disp.c
-*
-* Description      : This file provides implementation of low level display
-*                    device driver for LVGL.
-*
-* Related Document : See README.md
-*
-******************************************************************************/
+ * File Name        : lv_port_disp.c
+ *
+ * Description      : This file provides implementation of low level display
+ *                    device driver for LVGL.
+ *
+ * Related Document : See README.md
+ *
+ ******************************************************************************/
 
 /*******************************************************************************
-* Header Files
-*******************************************************************************/
+ * Header Files
+ ******************************************************************************/
 #include "lv_port_disp.h"
 #include <stdbool.h>
 #include <string.h>
+#include <rtconfig.h>
 #include "cy_graphics.h"
+
+#ifdef BSP_USING_LCD
+cy_stc_gfx_context_t *drv_lcd_get_gfx_context(void);
+#endif
 
 
 /*******************************************************************************
@@ -29,11 +33,20 @@ CY_SECTION(".cy_gpu_buf") LV_ATTRIBUTE_MEM_ALIGN uint8_t disp_buf2[MY_DISP_HOR_R
 void *frame_buffer1 = &disp_buf1;
 void *frame_buffer2 = &disp_buf2;
 
-cy_stc_gfx_context_t gfx_context;
+static void *s_lv_port_last_scanout_fb;
 
+static cy_stc_gfx_context_t *lv_port_gfx_context(void)
+{
+#ifdef BSP_USING_LCD
+    return drv_lcd_get_gfx_context();
+#else
+    static cy_stc_gfx_context_t s_fallback_gfx_context;
+    return &s_fallback_gfx_context;
+#endif
+}
 
 /*******************************************************************************
-* Function Name: disp_flush
+ * Function Name: disp_flush
 ********************************************************************************
 * Summary:
 *  Flush the content of the internal buffer the specific area on the display.
@@ -55,11 +68,22 @@ static void LV_ATTRIBUTE_FAST_MEM disp_flush(lv_display_t *disp_drv, const lv_ar
     CY_UNUSED_PARAMETER(area);
 
     Cy_GFXSS_Set_FrameBuffer((GFXSS_Type*) GFXSS, (uint32_t*) color_p,
-                             &gfx_context);
+                             lv_port_gfx_context());
+
+    s_lv_port_last_scanout_fb = color_p;
 
     /* Inform the graphics library that you are ready with the flushing */
     lv_display_flush_ready(disp_drv);
 
+}
+
+void *lv_port_disp_get_scanout_fb(void)
+{
+    if (s_lv_port_last_scanout_fb != NULL) {
+        return s_lv_port_last_scanout_fb;
+    }
+
+    return frame_buffer1;
 }
 
 
@@ -114,7 +138,7 @@ void lv_port_disp_init(void)
 
     // lv_display_set_rotation(disp, LV_DISPLAY_ROTATION_270);
 
-    Cy_GFXSS_Clear_DC_Interrupt((GFXSS_Type*) GFXSS, &gfx_context);
+    Cy_GFXSS_Clear_DC_Interrupt((GFXSS_Type*) GFXSS, lv_port_gfx_context());
 }
 
 

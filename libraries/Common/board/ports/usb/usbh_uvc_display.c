@@ -16,6 +16,13 @@
 #include "tjpgd.h"
 #include "usbh_uvc_display_hook.h"
 
+#if defined(BSP_USING_XiaoZhi) && defined(BSP_USING_LVGL)
+void *lv_port_disp_get_scanout_fb(void);
+#if defined(BSP_USING_LCD)
+cy_stc_gfx_context_t *drv_lcd_get_gfx_context(void);
+#endif
+#endif
+
 #undef  USB_DBG_TAG
 #define USB_DBG_TAG "uvc_disp"
 #include "usb_log.h"
@@ -49,6 +56,16 @@ static rt_bool_t   g_uvc_lcd_hw_ready;
 
 static GFXSS_Type *g_uvc_gfxbase = (GFXSS_Type*)GFXSS;
 static cy_stc_gfx_context_t g_uvc_gfx_context;
+
+/* LVGL scanout buffers + Cy_GFXSS context must match drv_lcd (Cy_GFXSS_Init). */
+static cy_stc_gfx_context_t *uvc_dc_gfx_context(void)
+{
+#if defined(BSP_USING_XiaoZhi) && defined(BSP_USING_LVGL) && defined(BSP_USING_LCD)
+    return drv_lcd_get_gfx_context();
+#else
+    return &g_uvc_gfx_context;
+#endif
+}
 /* Reuse LCD driver's framebuffer instead of allocating an additional 800x512 RGB565 surface. */
 extern uint8_t graphics_buffer[LCD_BUF_SIZE];
 static uvc_display_overlay_cb_t g_uvc_overlay_cb;
@@ -1030,22 +1047,26 @@ static UVC_ITCM_SECTION rt_err_t uvc_display_flush(const struct uvc_update_rect 
         return -RT_ERROR;
     }
 
-    if ((rect != RT_NULL) && (rect->width > 0U) && (rect->height > 0U) &&
-        (rect->x == 0U) &&
-        ((g_uvc_gfx_context.dc_context.display_type == GFX_DISP_TYPE_DBI_A) ||
-         (g_uvc_gfx_context.dc_context.display_type == GFX_DISP_TYPE_DBI_B) ||
-         (g_uvc_gfx_context.dc_context.display_type == GFX_DISP_TYPE_DBI_C) ||
-         (g_uvc_gfx_context.dc_context.display_type == GFX_DISP_TYPE_DSI_DBI))) {
-        uint32_t start_line = rect->y;
-        uint32_t end_line = (uint32_t)rect->y + rect->height;
+    {
+        cy_stc_gfx_context_t *dc_ctx = uvc_dc_gfx_context();
 
-        if (end_line > LCD_H) {
-            end_line = LCD_H;
+        if ((rect != RT_NULL) && (rect->width > 0U) && (rect->height > 0U) &&
+            (rect->x == 0U) &&
+            ((dc_ctx->dc_context.display_type == GFX_DISP_TYPE_DBI_A) ||
+             (dc_ctx->dc_context.display_type == GFX_DISP_TYPE_DBI_B) ||
+             (dc_ctx->dc_context.display_type == GFX_DISP_TYPE_DBI_C) ||
+             (dc_ctx->dc_context.display_type == GFX_DISP_TYPE_DSI_DBI))) {
+            uint32_t start_line = rect->y;
+            uint32_t end_line = (uint32_t)rect->y + rect->height;
+
+            if (end_line > LCD_H) {
+                end_line = LCD_H;
+            }
+
+            status = Cy_GFXSS_TransferPartialFrame(g_uvc_gfxbase, start_line, end_line, dc_ctx);
+        } else {
+            status = Cy_GFXSS_Set_FrameBuffer(g_uvc_gfxbase, (uint32_t *)lcd_fb, dc_ctx);
         }
-
-        status = Cy_GFXSS_TransferPartialFrame(g_uvc_gfxbase, start_line, end_line, &g_uvc_gfx_context);
-    } else {
-        status = Cy_GFXSS_Set_FrameBuffer(g_uvc_gfxbase, (uint32_t *)lcd_fb, &g_uvc_gfx_context);
     }
 
     return (status == CY_GFX_SUCCESS) ? RT_EOK : -RT_ERROR;
@@ -1057,14 +1078,21 @@ static UVC_ITCM_SECTION rt_err_t uvc_display_hw_init(void)
         return RT_EOK;
     }
 
+#if !defined(BSP_USING_XiaoZhi) || !defined(BSP_USING_LVGL)
     memset(&g_uvc_gfx_context, 0, sizeof(g_uvc_gfx_context));
+#endif
 
+#if defined(BSP_USING_XiaoZhi) && defined(BSP_USING_LVGL)
+    /* Same buffer last pushed to the panel by LVGL flush (may be disp_buf1 or disp_buf2). */
+    lcd_fb = (uint16_t *)lv_port_disp_get_scanout_fb();
+#else
     lcd_fb = (uint16_t *)graphics_buffer;
+#endif
     lcd_fb_size = LCD_BUF_SIZE;
 #if defined(BSP_USING_XiaoZhi)
     /*
-     * LVGL (xz_ui) owns graphics_buffer; clearing the full framebuffer here corrupts
-     * the live UI/GFXSS state and can fault later with bogus addresses.
+     * With LVGL, UVC draws into the LVGL scanout buffer (see above); do not memset graphics_buffer.
+     * Without LVGL, graphics_buffer is still skipped here for XiaoZhi builds that share GFX.
      */
 #else
     memset(lcd_fb, 0, lcd_fb_size);
@@ -1080,7 +1108,11 @@ static UVC_ITCM_SECTION rt_err_t uvc_display_refresh_fb_info(void)
         return -RT_ERROR;
     }
 
+#if defined(BSP_USING_XiaoZhi) && defined(BSP_USING_LVGL)
+    lcd_fb = (uint16_t *)lv_port_disp_get_scanout_fb();
+#else
     lcd_fb = (uint16_t *)graphics_buffer;
+#endif
     lcd_fb_size = LCD_BUF_SIZE;
     return RT_EOK;
 }
@@ -1145,10 +1177,12 @@ static UVC_ITCM_SECTION void uvc_display_sync_background(void)
             return;
         }
 
-#if !defined(BSP_USING_XiaoZhi)
+        /*
+         * Clear the full scanout buffer once before the first UVC frame. When LVGL
+         * is paused (XiaoZhi), letterbox bands would otherwise keep the old UI pixels.
+         */
         memset(lcd_fb, 0, lcd_fb_size);
         (void)uvc_display_flush(RT_NULL);
-#endif
 
         g_uvc_display_ctx.background_synced = RT_TRUE;
     }

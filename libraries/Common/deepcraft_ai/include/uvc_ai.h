@@ -11,9 +11,11 @@ extern "C" {
 #define UVC_AI_CAMERA_HEIGHT     240U
 #define UVC_AI_IMAGE_WIDTH       320U
 #define UVC_AI_IMAGE_HEIGHT      320U
+/* Class count must match model.c IMAI labels (excluding x,y,width,height). */
 #define UVC_AI_NUM_CLASSES       2U
-#define UVC_AI_MAX_CLASS_LEN     10U
-#define UVC_AI_MAX_PREDICTIONS   16U
+/* "green_light" needs 12 bytes including NUL; keep headroom for re-exported names. */
+#define UVC_AI_MAX_CLASS_LEN     16U
+#define UVC_AI_MAX_PREDICTIONS   5U
 #define UVC_AI_FRAMES_TO_SKIP    4U
 
 typedef struct {

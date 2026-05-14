@@ -1,28 +1,24 @@
 /*
-* ImagiNet Compiler 5.9.4927.65534+e5b229f227997e1d3e75ed83c30a1bcf08976921
+* ImagiNet Compiler 5.10.4880.0+131a2bec9927153a4680e62c816983072c846a58
 * Copyright © 2023- Imagimob AB, All Rights Reserved.
 * 
-* Generated at 05/09/2026 15:18:30 UTC. Any changes will be lost.
+* Generated at 05/13/2026 04:31:41 UTC. Any changes will be lost.
 * 
-* Model ID  074f76f2-a7db-4c7e-b620-61c8d0f77171
+* Model ID  92ffef1d-c4b0-47f5-8392-36ff0614ed5d
 * 
 * Memory    Size                      Efficiency
 * Buffers   351300 bytes (RAM)        100 %
 * State     891920 bytes (RAM)        100 %
-* Readonly  1671824 bytes (Flash)     100 %
+* Readonly  1669056 bytes (Flash)     100 %
 * 
 * Exported functions:
 * 
-*  @param data_in Input features. Input float[320,320,3].
-*  @param data_out Output features. Output float[6300,7].
-*  void IMAI_compute(const float *data_in, float *data_out);
+*  @param datain Input features. Input uint8_t[320,320,3].
+*  @param dataout Filtered detections with shape [max_detections, output_confidence_count]. Each detection contains bounding box coordinates, class scores, and optionally a detection flag. Padded with zeros if fewer than max_detections pass NMS. Output float[6,5].
+*  void IMAI_compute(const uint8_t *datain, float *dataout);
 * 
 *  @description: Closes and flushes streams, free any heap allocated memory.
 *  void IMAI_finalize(void);
-* 
-*  @description: Resets windows and neural networks(i.e. RNNs) to initial state.
-*  @return IPWIN_RET_SUCCESS (0) or IPWIN_RET_NODATA (-1), IPWIN_RET_ERROR (-2), IPWIN_RET_STREAMEND (-3)
-*  int IMAI_soft_reset(void);
 * 
 *  @description: Initializes buffers to initial state.
 *  @return IPWIN_RET_SUCCESS (0) or IPWIN_RET_NODATA (-1), IPWIN_RET_ERROR (-2), IPWIN_RET_STREAMEND (-3)
@@ -35,16 +31,6 @@
 *   This can only be done if the functions are inlined and simplified.
 *   Check disassembly if unsure.
 *   tl;dr Compile using gcc with -O3 or -Ofast
-* 
-* Notes:
-* 	-> This code was generated with DEEPCRAFT™ Model Converter using:
-* 		ml-coretools 3.1.0.9404.
-* 		tensorflow 2.19.0.
-* 		ethos-u-vela 4.5.0.
-* 	-> This code requires the following Modus Toolbox libraries (add them to your
-* 	project using the Library Manager):
-* 		ml-middleware 3.2.0.
-* 		ml-tflite-micro 3.2.0.
 */
 
 #include <stdbool.h>
@@ -60,7 +46,7 @@ typedef int64_t q63_t;       // 64-bit fractional data type in Q1.63 format.
 typedef float timestamp_t;
 
 // Model GUID (16 bytes)
-#define IMAI_MODEL_ID {0xf2, 0x76, 0x4f, 0x07, 0xdb, 0xa7, 0x7e, 0x4c, 0xb6, 0x20, 0x61, 0xc8, 0xd0, 0xf7, 0x71, 0x71}
+#define IMAI_MODEL_ID {0x1d, 0xef, 0xff, 0x92, 0xb0, 0xc4, 0xf5, 0x47, 0x83, 0x92, 0x36, 0xff, 0x06, 0x14, 0xed, 0x5d}
 
 
 // First nibble is bit encoding, second nibble is number of bytes
@@ -85,39 +71,34 @@ typedef float timestamp_t;
 #define IMAGINET_TYPES_UINT64	(0x78)
 
 
-#define IMAI_COMPUTE_INPUTS (1)
-#define IMAI_COMPUTE_OUTPUTS (1)
-#define IMAI_COMPUTE_IN_TYPE float
-#define IMAI_COMPUTE_IN_TYPE_ID IMAGINET_TYPES_FLOAT32
-#define IMAI_COMPUTE_OUT_TYPE float
-#define IMAI_COMPUTE_OUT_TYPE_ID IMAGINET_TYPES_FLOAT32
-#define IMAI_COMPUTE_OUT_NO_COPY false
+#define IMAI_API_IN_COUNT (1)
+#define IMAI_API_OUT_COUNT (1)
+#define IMAI_API_DATA_TYPE uint8_t
+#define IMAI_API_DATA_TYPE_ID IMAGINET_TYPES_UINT8
 
-// data_in [320,320,3] (1228800 bytes)
-#define IMAI_DATA_IN_RANK (3)
-#define IMAI_DATA_IN_SHAPE ((int[]){3, 320, 320})
-#define IMAI_DATA_IN_COUNT (307200)
-#define IMAI_DATA_IN_BYTES (1228800)
-#define IMAI_DATA_IN_TYPE float
-#define IMAI_DATA_IN_TYPE_ID IMAGINET_TYPES_FLOAT32
-#define IMAI_DATA_IN_SHIFT 0
-#define IMAI_DATA_IN_OFFSET -128
-#define IMAI_DATA_IN_SCALE 0.003921568859368563
-#define IMAI_DATA_IN_SYMBOLS { }
+// datain [320,320,3] (307200 bytes)
+#define IMAI_DATAIN_RANK (3)
+#define IMAI_DATAIN_SHAPE ((int[]){3, 320, 320})
+#define IMAI_DATAIN_COUNT (307200)
+#define IMAI_DATAIN_TYPE uint8_t
+#define IMAI_DATAIN_TYPE_ID IMAGINET_TYPES_UINT8
+#define IMAI_DATAIN_SHIFT 0
+#define IMAI_DATAIN_OFFSET 0
+#define IMAI_DATAIN_SCALE 1
+#define IMAI_DATAIN_SYMBOLS { }
 
-// data_out [6300,7] (176400 bytes)
-#define IMAI_DATA_OUT_RANK (2)
-#define IMAI_DATA_OUT_SHAPE ((int[]){7, 6300})
-#define IMAI_DATA_OUT_COUNT (44100)
-#define IMAI_DATA_OUT_BYTES (176400)
-#define IMAI_DATA_OUT_TYPE float
-#define IMAI_DATA_OUT_TYPE_ID IMAGINET_TYPES_FLOAT32
-#define IMAI_DATA_OUT_SHIFT 0
-#define IMAI_DATA_OUT_OFFSET 0
-#define IMAI_DATA_OUT_SCALE 1
-#define IMAI_DATA_OUT_SYMBOLS { }
+// dataout [6,5] (120 bytes)
+#define IMAI_DATAOUT_RANK (2)
+#define IMAI_DATAOUT_SHAPE ((int[]){5, 6})
+#define IMAI_DATAOUT_COUNT (30)
+#define IMAI_DATAOUT_TYPE float
+#define IMAI_DATAOUT_TYPE_ID IMAGINET_TYPES_FLOAT32
+#define IMAI_DATAOUT_SHIFT 0
+#define IMAI_DATAOUT_OFFSET 0
+#define IMAI_DATAOUT_SCALE 1
+#define IMAI_DATAOUT_SYMBOLS { }
 
-#define IMAI_KEY_MAX (6)
+#define IMAI_KEY_MAX (8)
 
 // Return codes
 #define IMAI_RET_SUCCESS 0
@@ -131,27 +112,14 @@ typedef float timestamp_t;
 #define IPWIN_RET_STREAMEND -3
 
 // Exported methods
-void IMAI_compute(const float *restrict data_in, float *restrict data_out);
+void IMAI_compute(const uint8_t *restrict datain, float *restrict dataout);
 void IMAI_finalize(void);
-int IMAI_soft_reset(void);
 int IMAI_init(void);
 
-// Symbol IMAI_PROFILING must be defined to enable profiling of models
-// Symbol IMAI_PROFILING_LOG will enable printing the raw outputs of neural networks
-/// @brief This method will print the region profiling results
-void IMAI_print_region_profiling(void);
-#ifdef IMAI_PROFILING
-/// @brief Implement this method to perform profiling, should populate the value pointed to by val with the current tick count
-int IMAI_get_ticks(uint64_t *val);
-/// @brief Only re-implement this method if you want to perform custom profiling of regions in the generated code
-void IMAI_hook_region(bool entered, int32_t region_id);
-#endif
-
-// Quantization helpers
-/// @brief Dequantize a quantized integer to a floating-point value
-int IMAI_dequantize(const int8_t *restrict src, float *restrict dst, int32_t type_id, int32_t count, float scale, int32_t offset);
-/// @brief Quantize a floating-point value to a quantized integer
-int IMAI_quantize(const float *restrict src, int8_t *restrict dst, int32_t type_id, int32_t count, float scale, int32_t offset);
+// Call macros — invoke any exported function via a void* array
+#define IMAI_COMPUTE_PTR(a) IMAI_compute((const uint8_t *)(a)[0], (float *)(a)[1])
+#define IMAI_FINALIZE_PTR(a) IMAI_finalize()
+#define IMAI_INIT_PTR(a) IMAI_init()
 
 /// @brief This method will print neural network inference profiling results
 void IMAI_mtb_models_profile_log();
@@ -162,22 +130,9 @@ extern int32_t IMAI_mtb_models_count;
 extern mtb_ml_model_t* IMAI_mtb_models[IMAI_MAX_MTB_MODELS];
 
 // Profiling regions
-#ifdef IMAI_PROFILING
-    #define IMAI_REGIONS_COUNT 2
-    #define IMAI_REGIONS_NAMES {\
-    	"YOLOV5N-LEGACY-SIZE320-BATCH64-EPOCH100_INT8",\
-    	"DEQUANTIZE",\
-    }
-#else
-    #define IMAI_REGIONS_COUNT 0
-    #define IMAI_REGIONS_NAMES {}
-#endif
-// Call macros — invoke any exported function via a void* array
-#define IMAI_COMPUTE_PTR(a) IMAI_compute((const float *)(a)[0], (float *)(a)[1])
-#define IMAI_FINALIZE_PTR(a) IMAI_finalize()
-#define IMAI_SOFT_RESET_PTR(a) IMAI_soft_reset()
-#define IMAI_INIT_PTR(a) IMAI_init()
-
+#define IMAI_REGIONS_COUNT 0
+#define IMAI_REGIONS_NAMES {}
+typedef enum {IMAI_REGIONS_EMPTY} IMAI_Region_t;
 
 typedef enum {
     IMAI_PARAM_UNDEFINED = 0,
@@ -186,7 +141,6 @@ typedef enum {
     IMAI_PARAM_REFERENCE = 3,
     IMAI_PARAM_HANDLE = 7,
     IMAI_PARAM_CALLBACK = 8,
-    IMAI_PARAM_OUTPUT_REF = 18,
 } IMAI_param_attrib;
 
 typedef char *label_text_t;
@@ -203,7 +157,6 @@ typedef struct {
     int32_t rank;
     IMAI_shape_dim *shape;
     int32_t count;
-    int32_t bytes;
     int32_t type_id;
     float frequency;
     int shift;

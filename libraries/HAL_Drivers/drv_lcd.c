@@ -488,6 +488,12 @@ int lcd_test(void)
 MSH_CMD_EXPORT(lcd_test, lcd_test);
 #endif /* FINSH_USING_MSH */
 #endif /* DRV_DEBUG */
-#endif
+
+cy_stc_gfx_context_t *drv_lcd_get_gfx_context(void)
+{
+    return &lcd_gfx_context;
+}
+
+#endif /* BSP_USING_LCD */
 
 

@@ -56,8 +56,8 @@ static UVC_AI_WORKER_STACK_SECTION rt_uint8_t g_uvc_ai_worker_stack[UVC_AI_WORKE
 static struct rt_thread g_uvc_ai_worker_tcb;
 
 static const uint16_t g_uvc_ai_class_colors[UVC_AI_NUM_CLASSES] = {
-    UVC_RGB565(227, 66, 24),  /* class 0 */
-    UVC_RGB565(8, 24, 168),   /* class 1 */
+    UVC_RGB565(227, 66, 24),   /* red_light */
+    UVC_RGB565(0, 180, 60),    /* green_light */
 };
 static const uint16_t g_uvc_ai_unknown_color = UVC_RGB565(255, 215, 0);
 static const uint16_t g_uvc_ai_text_color = UVC_RGB565(255, 255, 255);

@@ -33,10 +33,11 @@ extern "C" {
 #define MY_DISP_HOR_RES     (512U)//(512U)//水平
 #define MY_DISP_VER_RES     (800U) //(800U)//竖直
 
-extern cy_stc_gfx_context_t gfx_context;
 extern void *frame_buffer1;
 extern void *frame_buffer2;
-extern rt_sem_t flush_sem;
+
+/* Last px_map passed to Cy_GFXSS_Set_FrameBuffer (the buffer the panel is showing). */
+void *lv_port_disp_get_scanout_fb(void);
 
 /*******************************************************************************
 * Function Prototypes

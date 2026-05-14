@@ -40,3 +40,6 @@ settings/
 cconfig.h
 !edgeprotecttools.exe
 /makefile.targets
+
+# Local markdown notes (not versioned)
+docs/

@@ -2,7 +2,6 @@
 #include <rtdevice.h>
 #include <string.h>
 #include <stdio.h>
-#include <math.h>
 
 #include "uvc_ai.h"
 #include "model.h"
@@ -16,26 +15,19 @@
 #define UVC_AI_HALF(x)      ((x) * 0.5f)
 #define UVC_AI_ROUND_FACTOR (0.5f)
 #define UVC_AI_ITCM_SECTION __attribute__((section(".cy_itcm")))
-/* Keep LUTs in zeroed .bss (see usbh_uvc_display.c UVC_DTCM_SECTION note). */
 #define UVC_AI_DTCM_SECTION
 #define UVC_AI_ML_INPUT_SECTION __attribute__((section(".cy_ml_input_data")))
 #define UVC_AI_ML_OUTPUT_SECTION __attribute__((section(".cy_ml_arena_data")))
 #define UVC_AI_ALIGN_16 __attribute__((aligned(16)))
+#define UVC_AI_PAD_VALUE_U8 ((uint8_t)0)
 #define UVC_AI_SRC_STRIDE_BYTES (UVC_AI_CAMERA_WIDTH * 2U)
 #define UVC_AI_SRC_PAIR_COUNT (UVC_AI_CAMERA_WIDTH / 2U)
 #define UVC_AI_FRAME_BYTES (UVC_AI_SRC_STRIDE_BYTES * UVC_AI_CAMERA_HEIGHT)
 #define UVC_AI_TOP_RGB888_BYTES (UVC_AI_CAMERA_WIDTH * UVC_AI_CAMERA_HEIGHT * 3U)
 #define UVC_AI_PAD_RGB888_BYTES ((UVC_AI_IMAGE_HEIGHT - UVC_AI_CAMERA_HEIGHT) * UVC_AI_IMAGE_WIDTH * 3U)
-#define UVC_AI_MODEL_HEADER_WORD0 (0x00000028UL)
-#define UVC_AI_MODEL_HEADER_WORD1 (0x334c4654UL)
 
-#define UVC_AI_YOLO_ROWS        6300U
-#define UVC_AI_YOLO_COLS        7U
-#define UVC_AI_CONF_THRESH      (0.25f)
-#define UVC_AI_NMS_IOU_THRESH   (0.45f)
-
-static UVC_AI_ML_INPUT_SECTION UVC_AI_ALIGN_16 float g_model_input_f32[IMAI_DATA_IN_COUNT];
-static UVC_AI_ML_OUTPUT_SECTION UVC_AI_ALIGN_16 float g_model_output_f32[IMAI_DATA_OUT_COUNT];
+static UVC_AI_ML_INPUT_SECTION UVC_AI_ALIGN_16 uint8_t g_model_input_u8[IMAI_DATAIN_COUNT];
+static UVC_AI_ML_OUTPUT_SECTION UVC_AI_ALIGN_16 float g_model_output[IMAI_DATAOUT_COUNT];
 
 static uint8_t g_ai_initialized;
 static uint16_t g_src_width;
@@ -98,19 +90,6 @@ static inline int16_t uvc_ai_clamp_i16(int32_t value, int32_t min_v, int32_t max
     return (int16_t)value;
 }
 
-static float uvc_ai_sigmoid(float x)
-{
-    if (x > 12.0f) {
-        return 1.0f;
-    }
-
-    if (x < -12.0f) {
-        return 0.0f;
-    }
-
-    return 1.0f / (1.0f + expf(-x));
-}
-
 static void uvc_ai_prepare_yuv_lut(void)
 {
     uint32_t i;
@@ -171,9 +150,12 @@ static void uvc_ai_sync_model_blob_from_flash(void)
     memcpy(&flash_word1, flash + sizeof(uint32_t), sizeof(flash_word1));
     blob_same = (memcmp(runtime, flash, bytes) == 0);
 
+    /*
+     * Do not hard-code a model TLV magic: after swapping model.{c,h}, the first
+     * words change. Sync whenever flash and RAM differ.
+     */
     if (!blob_same ||
-        (runtime_word0 != flash_word0) || (runtime_word1 != flash_word1) ||
-        (runtime_word0 != UVC_AI_MODEL_HEADER_WORD0) || (runtime_word1 != UVC_AI_MODEL_HEADER_WORD1)) {
+        (runtime_word0 != flash_word0) || (runtime_word1 != flash_word1)) {
         memcpy(runtime, flash, bytes);
         USB_LOG_INFO("blob sync flash->runtime=1 r=0x%08lx f=0x%08lx\r\n",
                      (unsigned long)runtime_start, (unsigned long)flash_start);
@@ -183,10 +165,10 @@ static void uvc_ai_sync_model_blob_from_flash(void)
     }
 }
 
-static UVC_AI_ITCM_SECTION void uvc_ai_yuyv_to_rgb_float_320x320(const uint8_t *restrict yuyv)
+static UVC_AI_ITCM_SECTION void uvc_ai_yuyv_to_rgb888_320x320_u8(const uint8_t *restrict yuyv)
 {
     uint32_t y;
-    float *restrict dst = g_model_input_f32;
+    uint8_t *restrict dst = g_model_input_u8;
     const int32_t *restrict y_lut = g_uvc_ai_y_lut;
     const int32_t *restrict u_to_b_lut = g_uvc_ai_u_to_b_lut;
     const int32_t *restrict u_to_g_lut = g_uvc_ai_u_to_g_lut;
@@ -215,39 +197,46 @@ static UVC_AI_ITCM_SECTION void uvc_ai_yuyv_to_rgb_float_320x320(const uint8_t *
             int32_t v_to_g = v_to_g_lut[v];
             int32_t uv_to_g = u_to_g + v_to_g;
 
-            *dst++ = (float)uvc_ai_sat_to_u8((y_term0 + v_to_r + 128) >> 8) * (1.0f / 255.0f);
-            *dst++ = (float)uvc_ai_sat_to_u8((y_term0 + uv_to_g + 128) >> 8) * (1.0f / 255.0f);
-            *dst++ = (float)uvc_ai_sat_to_u8((y_term0 + u_to_b + 128) >> 8) * (1.0f / 255.0f);
+            *dst++ = uvc_ai_sat_to_u8((y_term0 + v_to_r + 128) >> 8);
+            *dst++ = uvc_ai_sat_to_u8((y_term0 + uv_to_g + 128) >> 8);
+            *dst++ = uvc_ai_sat_to_u8((y_term0 + u_to_b + 128) >> 8);
 
-            *dst++ = (float)uvc_ai_sat_to_u8((y_term1 + v_to_r + 128) >> 8) * (1.0f / 255.0f);
-            *dst++ = (float)uvc_ai_sat_to_u8((y_term1 + uv_to_g + 128) >> 8) * (1.0f / 255.0f);
-            *dst++ = (float)uvc_ai_sat_to_u8((y_term1 + u_to_b + 128) >> 8) * (1.0f / 255.0f);
+            *dst++ = uvc_ai_sat_to_u8((y_term1 + v_to_r + 128) >> 8);
+            *dst++ = uvc_ai_sat_to_u8((y_term1 + uv_to_g + 128) >> 8);
+            *dst++ = uvc_ai_sat_to_u8((y_term1 + u_to_b + 128) >> 8);
 
             src += 4;
         }
     }
 }
 
-static float uvc_ai_iou_cxcywh(float ax, float ay, float aw, float ah, float bx, float by, float bw, float bh)
+static uint8_t uvc_ai_get_best_class(const float *output,
+                                     uint32_t score_count,
+                                     uint32_t max_predictions_model,
+                                     uint32_t det_index,
+                                     float *best_score)
 {
-    float xmin_a = ax - UVC_AI_HALF(aw);
-    float ymin_a = ay - UVC_AI_HALF(ah);
-    float xmax_a = ax + UVC_AI_HALF(aw);
-    float ymax_a = ay + UVC_AI_HALF(ah);
-    float xmin_b = bx - UVC_AI_HALF(bw);
-    float ymin_b = by - UVC_AI_HALF(bh);
-    float xmax_b = bx + UVC_AI_HALF(bw);
-    float ymax_b = by + UVC_AI_HALF(bh);
-    float inter_w = fminf(xmax_a, xmax_b) - fmaxf(xmin_a, xmin_b);
-    float inter_h = fminf(ymax_a, ymax_b) - fmaxf(ymin_a, ymin_b);
-    float inter_area;
+    uint32_t cls;
+    uint8_t best_index = 0U;
+    float max_value;
 
-    if ((inter_w <= 0.0f) || (inter_h <= 0.0f)) {
-        return 0.0f;
+    if ((output == RT_NULL) || (score_count == 0U)) {
+        *best_score = 0.0f;
+        return 0U;
     }
 
-    inter_area = inter_w * inter_h;
-    return inter_area / (aw * ah + bw * bh - inter_area + 1e-6f);
+    max_value = output[(4U * max_predictions_model) + det_index];
+    for (cls = 1U; cls < score_count; cls++) {
+        float score = output[((4U + cls) * max_predictions_model) + det_index];
+
+        if (score > max_value) {
+            max_value = score;
+            best_index = (uint8_t)cls;
+        }
+    }
+
+    *best_score = max_value;
+    return best_index;
 }
 
 void uvc_ai_reset_result(uvc_ai_result_t *result)
@@ -309,9 +298,9 @@ int uvc_ai_init(const uvc_ai_config_t *config)
         return -RT_ERROR;
     }
 
-    memset(g_model_input_f32 + UVC_AI_TOP_RGB888_BYTES,
-           0,
-           UVC_AI_PAD_RGB888_BYTES * sizeof(float));
+    memset(g_model_input_u8 + UVC_AI_TOP_RGB888_BYTES,
+           UVC_AI_PAD_VALUE_U8,
+           UVC_AI_PAD_RGB888_BYTES);
 
     mtb_ml_set_cache_mgmt_type(MTB_ML_ETHOSU_CACHE_MGMT_OUTER_LAYERS);
 
@@ -322,7 +311,7 @@ int uvc_ai_init(const uvc_ai_config_t *config)
                  (unsigned long)(mtb_ml_cpu_clk_freq / 1000000U),
                  (unsigned long)(mtb_ml_npu_clk_freq / 1000000U),
                  (unsigned long)mtb_ml_get_cache_mgmt_type());
-    USB_LOG_INFO("AI model initialized (float I/O, %u anchors)\r\n", (unsigned)UVC_AI_YOLO_ROWS);
+    USB_LOG_INFO("AI model initialized (uint8 in, filtered float out)\r\n");
     return RT_EOK;
 }
 
@@ -347,7 +336,13 @@ void uvc_ai_deinit(void)
 
 UVC_AI_ITCM_SECTION int uvc_ai_process_yuyv(const uint8_t *yuyv, uint32_t yuyv_size, uvc_ai_result_t *result)
 {
-    uint32_t row;
+    IMAI_api_def *api_def;
+    uint32_t min_frame_size;
+    uint32_t max_predictions_model;
+    uint32_t max_predictions;
+    uint32_t output_columns;
+    uint32_t score_count;
+    uint32_t i;
     uint64_t npu_cycles_before;
     uint64_t npu_cycles_after;
     uint64_t npu_cycles_delta;
@@ -359,136 +354,130 @@ UVC_AI_ITCM_SECTION int uvc_ai_process_yuyv(const uint8_t *yuyv, uint32_t yuyv_s
     rt_tick_t log_now_tick;
     float prep_ms;
     float npu_ms;
-    typedef struct {
-        float cx;
-        float cy;
-        float w;
-        float h;
-        float score;
-        uint8_t cls;
-    } cand_t;
-    cand_t cand[UVC_AI_MAX_PREDICTIONS];
-    uint32_t cand_count;
-    uint32_t i;
-    uint32_t j;
 
     if ((!g_ai_initialized) || (yuyv == RT_NULL) || (result == RT_NULL)) {
         return -RT_EINVAL;
     }
 
-    if (yuyv_size < UVC_AI_FRAME_BYTES) {
+    min_frame_size = UVC_AI_FRAME_BYTES;
+    if (yuyv_size < min_frame_size) {
         USB_LOG_WRN("AI frame too small: %lu < %lu\r\n",
-                    (unsigned long)yuyv_size, (unsigned long)UVC_AI_FRAME_BYTES);
+                    (unsigned long)yuyv_size, (unsigned long)min_frame_size);
         return -RT_EINVAL;
     }
 
-    g_last_score_count = UVC_AI_YOLO_COLS;
-
     prep_start_tick = rt_tick_get();
-    uvc_ai_yuyv_to_rgb_float_320x320(yuyv);
+    uvc_ai_yuyv_to_rgb888_320x320_u8(yuyv);
     prep_end_tick = rt_tick_get();
 
     npu_cycles_before = mtb_ml_npu_cycles;
     start_tick = rt_tick_get();
-    IMAI_compute(g_model_input_f32, g_model_output_f32);
+    IMAI_compute(g_model_input_u8, g_model_output);
     end_tick = rt_tick_get();
     npu_cycles_after = mtb_ml_npu_cycles;
 
     uvc_ai_reset_result(result);
 
-    cand_count = 0U;
-    for (row = 0U; row < UVC_AI_YOLO_ROWS; row++) {
-        const float *r = g_model_output_f32 + row * UVC_AI_YOLO_COLS;
-        float cx = r[0];
-        float cy = r[1];
-        float w = r[2];
-        float h = r[3];
-        float obj_log = r[4];
-        float c0_log = r[5];
-        float c1_log = r[6];
-        float obj = uvc_ai_sigmoid(obj_log);
-        float p0 = uvc_ai_sigmoid(c0_log);
-        float p1 = uvc_ai_sigmoid(c1_log);
-        float conf = obj * fmaxf(p0, p1);
-        uint8_t best = (p0 >= p1) ? 0U : 1U;
-
-        if (conf < UVC_AI_CONF_THRESH) {
-            continue;
-        }
-
-        if (cand_count < UVC_AI_MAX_PREDICTIONS) {
-            cand[cand_count].cx = cx;
-            cand[cand_count].cy = cy;
-            cand[cand_count].w = w;
-            cand[cand_count].h = h;
-            cand[cand_count].score = conf;
-            cand[cand_count].cls = best;
-            cand_count++;
-        }
+    api_def = IMAI_api();
+    if ((api_def == RT_NULL) || (api_def->func_count <= 0)) {
+        USB_LOG_ERR("IMAI_api metadata unavailable\r\n");
+        return -RT_ERROR;
     }
 
-    /* Simple score sort (descending) */
-    for (i = 0U; i + 1U < cand_count; i++) {
-        for (j = i + 1U; j < cand_count; j++) {
-            if (cand[j].score > cand[i].score) {
-                cand_t t = cand[i];
-                cand[i] = cand[j];
-                cand[j] = t;
-            }
-        }
+    max_predictions_model = (uint32_t)api_def->func_list[0].param_list[1].shape[0].size;
+    output_columns = (uint32_t)api_def->func_list[0].param_list[1].shape[1].size;
+    if ((max_predictions_model == 0U) || (output_columns < 5U)) {
+        USB_LOG_ERR("Invalid model output shape\r\n");
+        return -RT_ERROR;
     }
 
-    /* Greedy NMS in normalized cxcywh space */
-    {
-        cand_t kept[UVC_AI_MAX_PREDICTIONS];
-        uint32_t kept_count = 0U;
+    max_predictions = max_predictions_model;
+    if (max_predictions > UVC_AI_MAX_PREDICTIONS) {
+        max_predictions = UVC_AI_MAX_PREDICTIONS;
+    }
 
-        result->count = 0U;
-        for (i = 0U; i < cand_count; i++) {
-            rt_bool_t suppressed = RT_FALSE;
+    /* Rows 0..3 = box; remaining rows = per-class scores (no trailing flag here). */
+    if (output_columns > 4U) {
+        score_count = output_columns - 4U;
+    } else {
+        score_count = 1U;
+    }
 
-            for (j = 0U; j < kept_count; j++) {
-                if (uvc_ai_iou_cxcywh(cand[i].cx, cand[i].cy, cand[i].w, cand[i].h,
-                                      kept[j].cx, kept[j].cy, kept[j].w, kept[j].h) > UVC_AI_NMS_IOU_THRESH) {
-                    suppressed = RT_TRUE;
-                    break;
-                }
-            }
+    if (score_count == 0U) {
+        USB_LOG_ERR("Model output has no class scores\r\n");
+        return -RT_ERROR;
+    }
 
-            if (suppressed) {
-                continue;
-            }
+    if ((score_count != UVC_AI_NUM_CLASSES) && (score_count != g_last_score_count)) {
+        USB_LOG_WRN("Model class count=%lu (default=%u), using runtime class metadata\r\n",
+                    (unsigned long)score_count, (unsigned)UVC_AI_NUM_CLASSES);
+        g_last_score_count = score_count;
+    }
 
-            if (kept_count >= UVC_AI_MAX_PREDICTIONS) {
-                break;
-            }
+    for (i = 0U; i < max_predictions; i++) {
+        float x;
+        float y;
+        float w;
+        float h;
+        float best_score = 0.0f;
+        uint8_t best_class;
+        const char *label;
+        uint32_t label_idx;
+        int32_t xmin;
+        int32_t ymin;
+        int32_t xmax;
+        int32_t ymax;
+        uint32_t out_idx;
 
-            kept[kept_count++] = cand[i];
+        x = g_model_output[0U * max_predictions_model + i];
+        y = g_model_output[1U * max_predictions_model + i];
+        w = g_model_output[2U * max_predictions_model + i];
+        h = g_model_output[3U * max_predictions_model + i];
+
+        if ((x == 0.0f) && (y == 0.0f) && (w == 0.0f) && (h == 0.0f)) {
+            break;
         }
 
-        for (i = 0U; i < kept_count; i++) {
-            uint32_t out_idx = i;
-            int32_t xmin;
-            int32_t ymin;
-            int32_t xmax;
-            int32_t ymax;
-            const char *label = (kept[i].cls == 0U) ? "c0" : "c1";
-
-            (void)snprintf(result->class_string[out_idx], UVC_AI_MAX_CLASS_LEN, "%s", label);
-            result->class_id[out_idx] = kept[i].cls;
-            result->conf[out_idx] = kept[i].score;
-
-            xmin = (int32_t)((kept[i].cx - UVC_AI_HALF(kept[i].w)) * (float)UVC_AI_IMAGE_WIDTH + UVC_AI_ROUND_FACTOR);
-            ymin = (int32_t)((kept[i].cy - UVC_AI_HALF(kept[i].h)) * (float)UVC_AI_IMAGE_HEIGHT + UVC_AI_ROUND_FACTOR);
-            xmax = (int32_t)((kept[i].cx + UVC_AI_HALF(kept[i].w)) * (float)UVC_AI_IMAGE_WIDTH + UVC_AI_ROUND_FACTOR);
-            ymax = (int32_t)((kept[i].cy + UVC_AI_HALF(kept[i].h)) * (float)UVC_AI_IMAGE_HEIGHT + UVC_AI_ROUND_FACTOR);
-
-            result->bbox_int16[out_idx * 4U + 0U] = uvc_ai_clamp_i16(xmin, 0, (int32_t)UVC_AI_IMAGE_WIDTH - 1);
-            result->bbox_int16[out_idx * 4U + 1U] = uvc_ai_clamp_i16(ymin, 0, (int32_t)UVC_AI_IMAGE_HEIGHT - 1);
-            result->bbox_int16[out_idx * 4U + 2U] = uvc_ai_clamp_i16(xmax, 0, (int32_t)UVC_AI_IMAGE_WIDTH - 1);
-            result->bbox_int16[out_idx * 4U + 3U] = uvc_ai_clamp_i16(ymax, 0, (int32_t)UVC_AI_IMAGE_HEIGHT - 1);
+        out_idx = result->count;
+        if (out_idx >= UVC_AI_MAX_PREDICTIONS) {
+            break;
         }
-        result->count = (uint8_t)kept_count;
+
+        best_class = uvc_ai_get_best_class(g_model_output,
+                                           score_count,
+                                           max_predictions_model,
+                                           i,
+                                           &best_score);
+
+        label = "Unknown";
+        label_idx = (uint32_t)best_class + 4U;
+        if ((label_idx < output_columns) &&
+            (api_def->func_list[0].param_list[1].shape != RT_NULL) &&
+            (api_def->func_list[0].param_list[1].shape[1].labels != RT_NULL) &&
+            (api_def->func_list[0].param_list[1].shape[1].labels[label_idx] != RT_NULL)) {
+            label = api_def->func_list[0].param_list[1].shape[1].labels[label_idx];
+        } else if (score_count == 1U) {
+            label = "Face";
+        }
+
+        if (label == RT_NULL) {
+            label = "Unknown";
+        }
+
+        (void)snprintf(result->class_string[out_idx], UVC_AI_MAX_CLASS_LEN, "%s", label);
+        result->class_id[out_idx] = best_class;
+        result->conf[out_idx] = best_score;
+
+        xmin = (int32_t)((x - UVC_AI_HALF(w)) * UVC_AI_IMAGE_WIDTH + UVC_AI_ROUND_FACTOR);
+        ymin = (int32_t)((y - UVC_AI_HALF(h)) * UVC_AI_IMAGE_WIDTH + UVC_AI_ROUND_FACTOR);
+        xmax = (int32_t)((x + UVC_AI_HALF(w)) * UVC_AI_IMAGE_WIDTH + UVC_AI_ROUND_FACTOR);
+        ymax = (int32_t)((y + UVC_AI_HALF(h)) * UVC_AI_IMAGE_WIDTH + UVC_AI_ROUND_FACTOR);
+
+        result->bbox_int16[out_idx * 4U + 0U] = uvc_ai_clamp_i16(xmin, 0, (int32_t)UVC_AI_IMAGE_WIDTH - 1);
+        result->bbox_int16[out_idx * 4U + 1U] = uvc_ai_clamp_i16(ymin, 0, (int32_t)UVC_AI_IMAGE_HEIGHT - 1);
+        result->bbox_int16[out_idx * 4U + 2U] = uvc_ai_clamp_i16(xmax, 0, (int32_t)UVC_AI_IMAGE_WIDTH - 1);
+        result->bbox_int16[out_idx * 4U + 3U] = uvc_ai_clamp_i16(ymax, 0, (int32_t)UVC_AI_IMAGE_HEIGHT - 1);
+        result->count = (uint8_t)(out_idx + 1U);
     }
 
     result->valid = 1U;

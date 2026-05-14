@@ -50,6 +50,26 @@ static int uvc_ensure_usb_host_init(void)
 #define USB_DBG_TAG "uvc_app"
 #include "usb_log.h"
 
+#if defined(BSP_USING_XiaoZhi) && defined(BSP_USING_LVGL)
+#include "lvgl.h"
+
+/*
+ * Pausing only lv_display_get_refr_timer() is not enough: the 3D emoji widget
+ * (lv_virtual3d.c) runs a separate 50 ms LVGL timer that calls lx_vglite_update()
+ * and lv_obj_invalidate(), which keeps VG-Lite redrawing over the same buffers
+ * UVC writes to. Disable the whole LVGL timer core for the UVC session.
+ */
+static void uvc_lvgl_refr_pause(void)
+{
+    lv_timer_enable(false);
+}
+
+static void uvc_lvgl_refr_resume(void)
+{
+    lv_timer_enable(true);
+}
+#endif /* BSP_USING_XiaoZhi && BSP_USING_LVGL */
+
 int uvc_display_init(void);
 void uvc_display_frame(struct usbh_videoframe *frame, uint16_t src_w, uint16_t src_h);
 
@@ -119,6 +139,9 @@ void usbh_video_stop(struct usbh_video *video_class)
     USB_LOG_INFO("UVC device disconnected\r\n");
     usbh_video_stream_stop();
     uvc_app_running = 0;
+#if defined(BSP_USING_XiaoZhi) && defined(BSP_USING_LVGL)
+    uvc_lvgl_refr_resume();
+#endif
 }
 
 /* ---------- FPS print thread ---------- */
@@ -300,6 +323,11 @@ static int cmd_usbh_uvc_start(int argc, char **argv)
         return ret;
     }
 
+#if defined(BSP_USING_XiaoZhi) && defined(BSP_USING_LVGL)
+    /* LVGL full refresh would overwrite pixels; pause until usbh_uvc_stop. */
+    uvc_lvgl_refr_pause();
+#endif
+
     /* Register stream before consumer threads dequeue (reduces races if host stack errors). */
     usbh_video_stream_start(w, h, fmt);
 
@@ -314,7 +342,16 @@ static int cmd_usbh_uvc_start(int argc, char **argv)
 
     t = rt_thread_create("uvc_frm", uvc_frame_thread_entry, NULL,
                          65536, 22, 10);
-    if (t) rt_thread_startup(t);
+    if (t == RT_NULL) {
+        USB_LOG_ERR("UVC frame thread create failed\r\n");
+        uvc_app_running = 0;
+        usbh_video_stream_stop();
+#if defined(BSP_USING_XiaoZhi) && defined(BSP_USING_LVGL)
+        uvc_lvgl_refr_resume();
+#endif
+        return -RT_ENOMEM;
+    }
+    rt_thread_startup(t);
 
     return 0;
 }
@@ -326,6 +363,9 @@ static int cmd_usbh_uvc_stop(int argc, char **argv)
     uvc_app_running = 0;
     rt_thread_mdelay(100);  /* let helper threads notice the flag and exit */
     usbh_video_stream_stop();
+#if defined(BSP_USING_XiaoZhi) && defined(BSP_USING_LVGL)
+    uvc_lvgl_refr_resume();
+#endif
     USB_LOG_INFO("UVC stopped\r\n");
     return 0;
 }
