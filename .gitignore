@@ -43,3 +43,4 @@ cconfig.h
 
 # Local markdown notes (not versioned)
 docs/
+!docs/xiaozhi_ui_font_plan_b.md

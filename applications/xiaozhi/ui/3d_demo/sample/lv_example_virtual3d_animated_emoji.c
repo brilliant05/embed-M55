@@ -15,20 +15,8 @@
 #include <drv_log.h>
 /* 资源声明 */      
 
-LX_IMG_DECLARE(LX_ANIMATEDEMOJI_EARPHONE_NORMAL_128_128)
-LX_IMG_DECLARE(LX_ANIMATEDEMOJI_EARPHONE_TRANSPARENCY_128_129)
-LX_IMG_DECLARE(LX_ANIMATEDEMOJI_EARPHONE_DENOISE_128_128)
-LX_IMG_DECLARE(LX_ANIMATEDEMOJI_MUSIC_EQ_128_128)
-LX_IMG_DECLARE(LX_ANIMATEDEMOJI_MUSIC_LAST_128_128)
-LX_IMG_DECLARE(LX_ANIMATEDEMOJI_MUSIC_MUTE_128_128)
-LX_IMG_DECLARE(LX_ANIMATEDEMOJI_MUSIC_NEXT_128_128)
-LX_IMG_DECLARE(LX_ANIMATEDEMOJI_MUSIC_PLAY_128_128)
-LX_IMG_DECLARE(LX_ANIMATEDEMOJI_MUSIC_STOP_128_128)
 LX_IMG_DECLARE(LX_ANIMATEDEMOJI_MUSIC_VOL_ADD_128_128)
 LX_IMG_DECLARE(LX_ANIMATEDEMOJI_MUSIC_VOL_SUB_128_128)
-LX_IMG_DECLARE(LX_ANIMATEDEMOJI_DREAM_DRINK_80_64)
-LX_IMG_DECLARE(LX_ANIMATEDEMOJI_DREAM_PLANET_80_64)
-LX_IMG_DECLARE(LX_ANIMATEDEMOJI_DREAM_STAR_80_64)
 #if 0
 LX_IMG_DECLARE(LX_ANIMATEDEMOJI_CRACK_00_256_256)
 LX_IMG_DECLARE(LX_ANIMATEDEMOJI_CRACK_01_256_256)
@@ -147,20 +135,8 @@ static const char* next_action_name = NULL;
 
 static const lv_image_dsc_t * icon_group[] =
 {
-    &LX_ANIMATEDEMOJI_EARPHONE_NORMAL_128_128,
-    &LX_ANIMATEDEMOJI_EARPHONE_TRANSPARENCY_128_129,
-    &LX_ANIMATEDEMOJI_EARPHONE_DENOISE_128_128,
-    &LX_ANIMATEDEMOJI_MUSIC_EQ_128_128,
-    &LX_ANIMATEDEMOJI_MUSIC_LAST_128_128,
-    &LX_ANIMATEDEMOJI_MUSIC_MUTE_128_128,
-    &LX_ANIMATEDEMOJI_MUSIC_NEXT_128_128,
-    &LX_ANIMATEDEMOJI_MUSIC_PLAY_128_128,
-    &LX_ANIMATEDEMOJI_MUSIC_STOP_128_128,
     &LX_ANIMATEDEMOJI_MUSIC_VOL_SUB_128_128,
     &LX_ANIMATEDEMOJI_MUSIC_VOL_ADD_128_128,
-    &LX_ANIMATEDEMOJI_DREAM_DRINK_80_64,
-    &LX_ANIMATEDEMOJI_DREAM_PLANET_80_64,
-    &LX_ANIMATEDEMOJI_DREAM_STAR_80_64,
 #if 0
     &LX_ANIMATEDEMOJI_CRACK_00_256_256,//14
     &LX_ANIMATEDEMOJI_CRACK_01_256_256,
@@ -227,28 +203,10 @@ static lx_action_cfg_item_t lx_action_cfg_table[] =
         9, 1, -1, -1, -1, 0, 0, 0, 0, 0x00000000, EMOJI_BASE_COLOR, 0xffffffff, 0xffffffff, 0xffffffff},//期待
     {"shy",
         10, 1, -1, -1, -1, 0, 0, 0, 0, 0x00000000, EMOJI_BASE_COLOR, 0xff8f8fff, 0xff000000, EMOJI_BASE_COLOR},//害羞
-    {"tap_earphonemode_normal",
-        11, 1, 0, 100, 1, EMOJI_TAP_ICON_X, EMOJI_TAP_ICON_Y, 25, 65, 0x00000000, EMOJI_BASE_COLOR, 0xff000000, EMOJI_BASE_COLOR, 0xffffffff}, // 开关降噪-正常
-    {"tap_earphonemode_transparencymode",
-        11, 1, 1, 100, 1, EMOJI_TAP_ICON_X, EMOJI_TAP_ICON_Y, 25, 65, 0x00000000, EMOJI_BASE_COLOR, 0xff000000, EMOJI_BASE_COLOR, 0xffffffff}, // 开关降噪-通透
-    {"tap_earphonemode_denoise",
-        11, 1, 2, 100, 1, EMOJI_TAP_ICON_X, EMOJI_TAP_ICON_Y, 25, 65, 0x00000000, EMOJI_BASE_COLOR, 0xff000000, EMOJI_BASE_COLOR, 0xffffffff}, // 开关降噪-降噪
-    {"tap_music_eq",
-        11, 1, 3, 100, 1, EMOJI_TAP_ICON_X, EMOJI_TAP_ICON_Y, 25, 65, 0x00000000, EMOJI_BASE_COLOR, 0xff000000, EMOJI_BASE_COLOR, 0xffffffff}, // 音乐控制-EQ
-    {"tap_music_last",
-        11, 1, 4, 100, 1, EMOJI_TAP_ICON_X, EMOJI_TAP_ICON_Y, 25, 65, 0x00000000, EMOJI_BASE_COLOR, 0xff000000, EMOJI_BASE_COLOR, 0xffffffff}, // 音乐控制-上一首
-    {"tap_music_mute",
-        11, 1, 5, 100, 1, EMOJI_TAP_ICON_X, EMOJI_TAP_ICON_Y, 25, 65, 0x00000000, EMOJI_BASE_COLOR, 0xff000000, EMOJI_BASE_COLOR, 0xffffffff}, // 音乐控制-静音
-    {"tap_music_next",
-        11, 1, 6, 100, 1, EMOJI_TAP_ICON_X, EMOJI_TAP_ICON_Y, 25, 65, 0x00000000, EMOJI_BASE_COLOR, 0xff000000, EMOJI_BASE_COLOR, 0xffffffff}, // 音乐控制-下一首
-    {"tap_music_play",
-        11, 1, 7, 100, 1, EMOJI_TAP_ICON_X, EMOJI_TAP_ICON_Y, 25, 65, 0x00000000, EMOJI_BASE_COLOR, 0xff000000, EMOJI_BASE_COLOR, 0xffffffff}, // 音乐控制-播放
-    {"tap_music_stop",
-        11, 1, 8, 100, 1, EMOJI_TAP_ICON_X, EMOJI_TAP_ICON_Y, 25, 65, 0x00000000, EMOJI_BASE_COLOR, 0xff000000, EMOJI_BASE_COLOR, 0xffffffff}, // 音乐控制-停止
     {"tap_music_volume-",
-        11, 1, 9, 100, 1, EMOJI_TAP_ICON_X, EMOJI_TAP_ICON_Y, 25, 65, 0x00000000, EMOJI_BASE_COLOR, 0xff000000, EMOJI_BASE_COLOR, 0xffffffff}, // 音乐控制-降低音量
+        11, 1, 0, 100, 1, EMOJI_TAP_ICON_X, EMOJI_TAP_ICON_Y, 25, 65, 0x00000000, EMOJI_BASE_COLOR, 0xff000000, EMOJI_BASE_COLOR, 0xffffffff},
     {"tap_music_volume+",
-        11, 1, 10, 100, 1, EMOJI_TAP_ICON_X, EMOJI_TAP_ICON_Y, 25, 65, 0x00000000, EMOJI_BASE_COLOR, 0xff000000, EMOJI_BASE_COLOR, 0xffffffff}, // 音乐控制-调高音量
+        11, 1, 1, 100, 1, EMOJI_TAP_ICON_X, EMOJI_TAP_ICON_Y, 25, 65, 0x00000000, EMOJI_BASE_COLOR, 0xff000000, EMOJI_BASE_COLOR, 0xffffffff},
     {"blink",
         12, 1, -1, -1, -1, 0, 0, 0, 0, 0x00000000, EMOJI_BASE_COLOR, 0xffffffff, 0xffffffff, 0xffffffff},//眨眼
     {"angry",
@@ -915,50 +873,14 @@ void load_img(uint16_t index)
     }
     else if( index <  EMOJI_IMG_CRACK_SEQ_START_IND ) 
     {
-        switch (index) 
+        switch (index)
         {
             case 0:
-                LX_LOAD_IMAGE(LX_ANIMATEDEMOJI_EARPHONE_NORMAL_128_128);
-            break;
-            case 1:
-                LX_LOAD_IMAGE(LX_ANIMATEDEMOJI_EARPHONE_TRANSPARENCY_128_129);
-            break;
-            case 2:
-                LX_LOAD_IMAGE(LX_ANIMATEDEMOJI_EARPHONE_DENOISE_128_128);
-            break;
-            case 3:
-                LX_LOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_EQ_128_128);
-            break;
-            case 4:
-                LX_LOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_LAST_128_128);
-            break;
-            case 5:
-                LX_LOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_MUTE_128_128);
-            break;
-            case 6:
-                LX_LOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_NEXT_128_128);
-            break;
-            case 7:
-                LX_LOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_PLAY_128_128);
-            break;
-            case 8:
-                LX_LOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_STOP_128_128);
-            break;
-            case 9:
                 LX_LOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_VOL_SUB_128_128);
             break;
-            case 10:
+            case 1:
                 LX_LOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_VOL_ADD_128_128);
             break;
-            case 11:
-                LX_LOAD_IMAGE(LX_ANIMATEDEMOJI_DREAM_DRINK_80_64);
-            break;
-            case 12:
-                LX_LOAD_IMAGE(LX_ANIMATEDEMOJI_DREAM_PLANET_80_64);
-            break;
-            case 13:
-                LX_LOAD_IMAGE(LX_ANIMATEDEMOJI_DREAM_STAR_80_64);
-            break;            
         }
         
     }
@@ -1098,49 +1020,13 @@ void  free_img(uint16_t index)
     }
     else if( index <  EMOJI_IMG_CRACK_SEQ_START_IND ) 
     {
-        switch (index) 
+        switch (index)
         {
             case 0:
-                LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_EARPHONE_NORMAL_128_128);
-            break;
-            case 1:
-                LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_EARPHONE_TRANSPARENCY_128_129);
-            break;
-            case 2:
-                LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_EARPHONE_DENOISE_128_128);
-            break;
-            case 3:
-                LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_EQ_128_128);
-            break;
-            case 4:
-                LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_LAST_128_128);
-            break;
-            case 5:
-                LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_MUTE_128_128);
-            break;
-            case 6:
-                LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_NEXT_128_128);
-            break;
-            case 7:
-                LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_PLAY_128_128);
-            break;
-            case 8:
-                LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_STOP_128_128);
-            break;
-            case 9:
                 LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_VOL_SUB_128_128);
             break;
-            case 10:
+            case 1:
                 LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_VOL_ADD_128_128);
-            break;
-            case 11:
-                LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_DREAM_DRINK_80_64);
-            break;
-            case 12:
-                LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_DREAM_PLANET_80_64);
-            break;
-            case 13:
-                LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_DREAM_STAR_80_64);
             break;
         }
         
@@ -1151,20 +1037,8 @@ void  free_img(uint16_t index)
 
 void  free_all_img()
 {
-    LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_EARPHONE_NORMAL_128_128);
-    LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_EARPHONE_TRANSPARENCY_128_129);
-    LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_EARPHONE_DENOISE_128_128);
-    LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_EQ_128_128);
-    LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_LAST_128_128);
-    LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_MUTE_128_128);
-    LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_NEXT_128_128);
-    LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_PLAY_128_128);
-    LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_STOP_128_128);
     LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_VOL_ADD_128_128);
     LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_VOL_SUB_128_128);
-    LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_DREAM_DRINK_80_64);
-    LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_DREAM_PLANET_80_64);
-    LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_DREAM_STAR_80_64);
 #if 0
     LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_CRACK_00_256_256);
     LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_CRACK_01_256_256);
@@ -1608,12 +1482,12 @@ static uint32_t virtual3d_user_callback_test(uint16_t cmd, uint32_t param, uint3
     switch(cmd) {
     case LX_CMD_ID_INIT:
         LV_LOG("Loading LX_VGWIDGET_INS_DEMO resources...");
-        lv_virtual3d_set_image(obj, 0, LX_LOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_MUTE_128_128));
+        lv_virtual3d_set_image(obj, 0, LX_LOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_VOL_SUB_128_128));
         break;
 
     case LX_CMD_ID_DEINIT:
         LV_LOG_INFO("Unloading LX_VGWIDGET_INS_DEMO resources...");
-        LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_MUTE_128_128);
+        LX_UNLOAD_IMAGE(LX_ANIMATEDEMOJI_MUSIC_VOL_SUB_128_128);
         break;
     }
     return 0;
@@ -1815,42 +1689,6 @@ void qday_show_emoji_need_skeep_once()
          lv_virtual3d_set_param2(emoji_virtual3d, "setActionLoopByName", (uint32_t)"hearing");
          break;
 
-     case 101:// 开关降噪-正常
-         LOG_D("qday_show_emoji_by_rtt_info  set => tap_earphonemode_normal");
-         lv_virtual3d_set_param2(emoji_virtual3d, "setActionLoopByName", (uint32_t)"tap_earphonemode_normal");
-         break;
-     case 102:// 开关降噪-通透
-         LOG_D("qday_show_emoji_by_rtt_info  set => tap_earphonemode_transparencymode");
-         lv_virtual3d_set_param2(emoji_virtual3d, "setActionLoopByName", (uint32_t)"tap_earphonemode_transparencymode");
-         break;
-     case 103:// 开关降噪-降噪
-         LOG_D("qday_show_emoji_by_rtt_info  set => tap_earphonemode_denoise");
-         lv_virtual3d_set_param2(emoji_virtual3d, "setActionLoopByName", (uint32_t)"tap_earphonemode_denoise");
-         break;
-     case 104:// 音乐控制-EQ
-         LOG_D("qday_show_emoji_by_rtt_info  set => tap_music_eq");
-         lv_virtual3d_set_param2(emoji_virtual3d, "setActionLoopByName", (uint32_t)"tap_music_eq");
-         break;
-     case 105:// 音乐控制-上一首
-         LOG_D("qday_show_emoji_by_rtt_info  set => tap_music_last");
-         lv_virtual3d_set_param2(emoji_virtual3d, "setActionLoopByName", (uint32_t)"tap_music_last");
-         break;
-     case 106:// 音乐控制-静音
-         LOG_D("qday_show_emoji_by_rtt_info  set => tap_music_mute");
-         lv_virtual3d_set_param2(emoji_virtual3d, "setActionLoopByName", (uint32_t)"tap_music_mute");
-         break;
-     case 107:// 音乐控制-下一首
-         LOG_D("qday_show_emoji_by_rtt_info  set => tap_music_next");
-         lv_virtual3d_set_param2(emoji_virtual3d, "setActionLoopByName", (uint32_t)"tap_music_next");
-         break;
-     case 108:// 音乐控制-播放
-         LOG_D("qday_show_emoji_by_rtt_info  set => tap_music_play");
-         lv_virtual3d_set_param2(emoji_virtual3d, "setActionLoopByName", (uint32_t)"tap_music_play");
-         break;
-     case 109:// 音乐控制-停止
-         LOG_D("qday_show_emoji_by_rtt_info  set => tap_music_stop");
-         lv_virtual3d_set_param2(emoji_virtual3d, "setActionLoopByName", (uint32_t)"tap_music_stop");
-         break;
      case 110:// 音乐控制-降低音量
          LOG_D("qday_show_emoji_by_rtt_info  set => tap_music_volume-");
          lv_virtual3d_set_param2(emoji_virtual3d, "setActionByName", (uint32_t)"tap_music_volume-");

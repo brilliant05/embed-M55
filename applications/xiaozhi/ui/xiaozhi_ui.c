@@ -82,9 +82,7 @@ typedef struct
 /* extern const lv_image_dsc_t ble; */
 /* extern const lv_image_dsc_t ble_close; */
 
-/* Font data */
-extern const unsigned char xiaozhi_font[];
-extern const int xiaozhi_font_size;
+#include "xiaozhi_ui_font.h"
 
 /* Display port */
 extern void lv_port_disp_init(void);
@@ -182,6 +180,7 @@ static void update_battery_display(int level)
     if (s_battery_label)
     {
         lv_label_set_text_fmt(s_battery_label, "%d%%", level);
+        lv_obj_move_foreground(s_battery_label);
     }
 }
 
@@ -296,12 +295,13 @@ static rt_err_t ui_objects_init(void)
     lv_obj_set_style_text_color(s_battery_fill, lv_color_hex(0xffffff), LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_clear_flag(s_battery_fill, LV_OBJ_FLAG_SCROLLABLE);
 
-    /* Battery label */
+    /* Battery label (above fill bar so percentage stays visible) */
     s_battery_label = lv_label_create(battery_outline);
     lv_obj_add_style(s_battery_label, &s_style_20, 0);
     lv_label_set_text_fmt(s_battery_label, "%d%%", s_battery_level);
     lv_obj_set_style_text_color(s_battery_label, lv_color_hex(0xffffff), LV_PART_MAIN | LV_STATE_DEFAULT);
     lv_obj_align(s_battery_label, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_move_foreground(s_battery_label);
 
     /* Right spacer */
     lv_obj_t *spacer_right = lv_obj_create(s_header_row);
@@ -523,9 +523,6 @@ static void ui_thread_entry(void *args)
 {
     ui_msg_t msg;
     rt_uint32_t period_ms;
-    lv_font_t *font_36;
-    lv_font_t *font_28;
-    lv_font_t *font_22;
 
     (void)args;
 
@@ -546,22 +543,19 @@ static void ui_thread_entry(void *args)
     g_scale = get_scale_factor();
     LOG_I("Scale factor: %.2f", g_scale);
 
-    /* Initialize styles with scaled fonts for 800x512 resolution */
+    /* Fixed UI bitmap fonts (subset of status / WiFi strings) */
     lv_style_init(&s_style_30);
-    font_36 = lv_tiny_ttf_create_data(xiaozhi_font, xiaozhi_font_size, (int)(36 * g_scale));
-    lv_style_set_text_font(&s_style_30, font_36);
+    lv_style_set_text_font(&s_style_30, &xiaozhi_ui_font_36);
     lv_style_set_text_align(&s_style_30, LV_TEXT_ALIGN_CENTER);
     lv_style_set_text_color(&s_style_30, lv_color_hex(0xffffff));
 
     lv_style_init(&s_style_24);
-    font_28 = lv_tiny_ttf_create_data(xiaozhi_font, xiaozhi_font_size, (int)(28 * g_scale));
-    lv_style_set_text_font(&s_style_24, font_28);
+    lv_style_set_text_font(&s_style_24, &xiaozhi_ui_font_28);
     lv_style_set_text_align(&s_style_24, LV_TEXT_ALIGN_CENTER);
     lv_style_set_text_color(&s_style_24, lv_color_hex(0xffffff));
 
     lv_style_init(&s_style_20);
-    font_22 = lv_tiny_ttf_create_data(xiaozhi_font, xiaozhi_font_size, (int)(22 * g_scale));
-    lv_style_set_text_font(&s_style_20, font_22);
+    lv_style_set_text_font(&s_style_20, &xiaozhi_ui_font_22);
     lv_style_set_text_align(&s_style_20, LV_TEXT_ALIGN_CENTER);
     lv_style_set_text_color(&s_style_20, lv_color_hex(0xffffff));
 

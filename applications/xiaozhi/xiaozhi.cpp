@@ -1327,7 +1327,7 @@ void Message_handle(const uint8_t *data, uint16_t len)
         else if (strcmp(state, "sentence_start") == 0)
         {
             LOG_I("tts:%s", my_json_string(root, "text"));
-            xiaozhi_ui_chat_output(my_json_string(root, "text"));
+            /* Voice-only: do not render long TTS text on LCD */
         }
         else if (strcmp(state, "sentence_end") == 0)
         {

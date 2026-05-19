@@ -24,7 +24,7 @@ extern "C" {
 
 #define EMOJI_BG 0xFF000000  // DEFAULT BG COLOR
 
-#define EMOJI_IMG_CRACK_SEQ_START_IND 14  // 有规律的图片起始位置: 设置这个起始位置,预防 icon_group CRACK之前的位置变动,判断的IND全部要调整
+#define EMOJI_IMG_CRACK_SEQ_START_IND 2  /* tap overlay icons: vol_sub(0), vol_add(1) */
 
 #define __FOLLOW_DEMO_ON__
 //#define __PRESS_DEMO_ON__
