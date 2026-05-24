@@ -114,9 +114,21 @@ void lv_virtual3d_setup(lv_obj_t * obj)
 
 void lv_virtual3d_teardown(lv_obj_t * obj)
 {
-    lv_virtual3d_t * virtual3d = (lv_virtual3d_t *)obj;
+    lv_virtual3d_t * virtual3d;
 
-     if(virtual3d->handler && virtual3d->setuped)
+    if (obj == NULL)
+    {
+        return;
+    }
+
+    virtual3d = (lv_virtual3d_t *)obj;
+
+    if (!virtual3d->setuped)
+    {
+        return;
+    }
+
+     if(virtual3d->handler)
      {
           lx_vglite_teardown(virtual3d->handler);
           virtual3d->setuped = false;
@@ -415,6 +427,11 @@ static void virtual3d_event(const lv_obj_class_t * class_p, lv_event_t * e)
 static void virtual3d_timer_cb(lv_timer_t* timer)
 {
     lv_virtual3d_t * virtual3d = (lv_virtual3d_t *)timer->user_data;
+
+    if ((virtual3d == NULL) || !virtual3d->setuped || !virtual3d->handler)
+    {
+        return;
+    }
 
     if(virtual3d->handler)
     {

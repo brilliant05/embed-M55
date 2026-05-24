@@ -1546,7 +1546,7 @@ lv_obj_t * lv_example_virtual3d_animated_emoji(lv_obj_t * p_container)
     lv_virtual3d_setup(emoji_virtual3d);
 #endif
 
-
+    return emoji_virtual3d;
 }
 
 void lv_example_virtual3d_animated_emoji_popup(void) 

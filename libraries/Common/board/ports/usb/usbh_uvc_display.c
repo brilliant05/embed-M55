@@ -1460,8 +1460,16 @@ static UVC_ITCM_SECTION void uvc_display_yuyv(const uint8_t *src, uint32_t src_s
 
 /* ---- public API ---- */
 
+void uvc_display_session_begin(void)
+{
+    g_uvc_display_ctx.prepared = RT_FALSE;
+    g_uvc_display_ctx.background_synced = RT_FALSE;
+}
+
 int uvc_display_init(void)
 {
+    uvc_display_session_begin();
+
     if (uvc_display_hw_init() != RT_EOK) {
         USB_LOG_ERR("LCD hardware init failed\r\n");
         return -1;

@@ -58,6 +58,9 @@ xiaozhi_app_t g_app =
 #include "ui/xiaozhi_ui.h"
 #include "iot/iot_c_api.h"
 #include "mcp/mcp_api.h"
+#ifdef BSP_USING_DEEPCRAFT_AI
+#include "vision_service.h"
+#endif
 
 /* Wake word detection callback - optimized for quick response */
 void xz_wakeword_detected_callback(const char *wake_word, float confidence)
@@ -1387,7 +1390,20 @@ void Message_handle(const uint8_t *data, uint16_t len)
     }
     else if (strcmp(type, "stt") == 0)
     {
-        LOG_I("stt:%s", cJSON_GetObjectItem(root, "text")->valuestring);
+        cJSON *text_item = cJSON_GetObjectItem(root, "text");
+
+        if (text_item != RT_NULL && cJSON_IsString(text_item))
+        {
+            const char *stt_text = text_item->valuestring;
+
+            LOG_I("stt:%s", stt_text);
+#ifdef BSP_USING_DEEPCRAFT_AI
+            if (vision_service_handle_voice_text(stt_text))
+            {
+                LOG_I("vision: handled voice command locally");
+            }
+#endif
+        }
     }
     else if (strcmp(type, "iot") == 0)
     {
@@ -1737,4 +1753,31 @@ void xz_play_wake_sound(void)
     {
         LOG_W("Failed to play wake sound");
     }
+}
+
+extern "C" {
+
+rt_bool_t xiaozhi_allow_vision_auto_announce(void)
+{
+#ifdef BSP_USING_DEEPCRAFT_AI
+    extern rt_bool_t vision_service_camera_enabled(void);
+
+    if (!vision_service_camera_enabled())
+    {
+        return RT_FALSE;
+    }
+
+  /* Allow detection wav during Listening; block only cloud TTS / provisioning. */
+    if ((g_app.state == kDeviceStateSpeaking) ||
+        (g_app.state == kDeviceStateWifiConfiguring))
+    {
+        return RT_FALSE;
+    }
+
+    return RT_TRUE;
+#else
+    return (g_app.state == kDeviceStateIdle) ? RT_TRUE : RT_FALSE;
+#endif
+}
+
 }

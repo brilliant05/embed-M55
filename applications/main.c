@@ -33,6 +33,7 @@ extern void wifi_manager_init(void);
 #ifdef BSP_USING_DEEPCRAFT_AI
 #include "cy_device_headers_ns.h"
 #include "usbh_core.h"
+#include "uvc_ai/vision_service.h"
 #endif
 
 /*****************************************************************************
@@ -58,6 +59,10 @@ int main(void)
     if (usbh_initialize(0, USBHS_BASE, RT_NULL) != 0)
     {
         LOG_W("usbh_initialize failed");
+    }
+    if (vision_service_init() != RT_EOK)
+    {
+        LOG_W("vision_service_init failed");
     }
 #endif
 #endif

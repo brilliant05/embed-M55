@@ -7,6 +7,7 @@
 #include <rtdevice.h>
 #include <string.h>
 #include "usbh_uvc_stream.h"
+#include "usbh_uvc_ctrl.h"
 
 #ifdef BSP_USING_DEEPCRAFT_AI
 #include "uvc_ai_app.h"
@@ -51,27 +52,12 @@ static int uvc_ensure_usb_host_init(void)
 #include "usb_log.h"
 
 #if defined(BSP_USING_XiaoZhi) && defined(BSP_USING_LVGL)
-#include "lvgl.h"
-
-/*
- * Pausing only lv_display_get_refr_timer() is not enough: the 3D emoji widget
- * (lv_virtual3d.c) runs a separate 50 ms LVGL timer that calls lx_vglite_update()
- * and lv_obj_invalidate(), which keeps VG-Lite redrawing over the same buffers
- * UVC writes to. Disable the whole LVGL timer core for the UVC session.
- */
-static void uvc_lvgl_refr_pause(void)
-{
-    lv_timer_enable(false);
-}
-
-static void uvc_lvgl_refr_resume(void)
-{
-    lv_timer_enable(true);
-}
+#include "xiaozhi/ui/xiaozhi_ui.h"
 #endif /* BSP_USING_XiaoZhi && BSP_USING_LVGL */
 
 int uvc_display_init(void);
 void uvc_display_frame(struct usbh_videoframe *frame, uint16_t src_w, uint16_t src_h);
+int uvc_app_stop(void);
 
 /* ---------- frame buffers ---------- */
 
@@ -87,16 +73,80 @@ static USB_MEM_ALIGNX uint8_t frame_buffer[UVC_FRAME_BUF_COUNT][UVC_FRAME_BUF_SI
     __attribute__((section(".m33_m55_shared_hyperram")));
 static struct usbh_videoframe frame_pool[UVC_FRAME_BUF_COUNT];
 
+#define UVC_FRAME_THREAD_STACK_SIZE  (65536U)
+#define UVC_FPS_THREAD_STACK_SIZE    (1024U)
+#define UVC_FRAME_STACK_SECTION      __attribute__((section(".cy_socmem_data")))
+
 static volatile uint8_t uvc_app_running;
 static volatile uint32_t g_uvc_display_fps;
 static volatile uint32_t g_uvc_display_drop_count;
+static struct rt_thread uvc_frame_tcb;
+static struct rt_thread uvc_fps_tcb;
+static UVC_FRAME_STACK_SECTION rt_uint8_t uvc_frame_stack[UVC_FRAME_THREAD_STACK_SIZE];
+static rt_uint8_t uvc_fps_stack[UVC_FPS_THREAD_STACK_SIZE];
+static rt_bool_t uvc_frame_thread_active;
+static rt_bool_t uvc_fps_thread_active;
+static volatile rt_bool_t uvc_stop_busy;
+static rt_sem_t uvc_fps_stopped;
+static rt_sem_t uvc_frame_stopped;
+
+/*
+ * Static threads must NOT call rt_thread_detach after exit: idle already runs
+ * rt_object_detach on the TCB. Re-detach corrupts the object and asserts.
+ */
+static void uvc_clear_stale_thread_active(void)
+{
+    if (rt_object_get_type((rt_object_t)&uvc_frame_tcb) != RT_Object_Class_Thread)
+    {
+        uvc_frame_thread_active = RT_FALSE;
+    }
+
+    if (rt_object_get_type((rt_object_t)&uvc_fps_tcb) != RT_Object_Class_Thread)
+    {
+        uvc_fps_thread_active = RT_FALSE;
+    }
+}
+
+/*
+ * Wait until idle has detached the static TCB (type cleared). Do NOT return
+ * early on RT_THREAD_CLOSE only — rt_thread_init fails if object still exists.
+ */
+static rt_bool_t uvc_wait_thread_object_idle(struct rt_thread *tcb, const char *name)
+{
+    uint32_t wait_ms = 2000U;
+
+    while (wait_ms > 0U)
+    {
+        if (rt_object_get_type((rt_object_t)tcb) != RT_Object_Class_Thread)
+        {
+            return RT_TRUE;
+        }
+
+        rt_thread_mdelay(10);
+        if (wait_ms >= 10U)
+        {
+            wait_ms -= 10U;
+        }
+        else
+        {
+            wait_ms = 0U;
+        }
+    }
+
+    USB_LOG_WRN("%s TCB not idle (type=%u stat=%u)\r\n",
+                name,
+                (unsigned)rt_object_get_type((rt_object_t)tcb),
+                (unsigned)(tcb->stat & RT_THREAD_STAT_MASK));
+    return RT_FALSE;
+}
 
 static void uvc_filter_empty_formats(struct usbh_video *video_class)
 {
     uint8_t read_idx;
     uint8_t write_idx;
 
-    if (video_class == RT_NULL) {
+    if (video_class == RT_NULL)
+    {
         return;
     }
 
@@ -106,18 +156,22 @@ static void uvc_filter_empty_formats(struct usbh_video *video_class)
      * so usbh_video_open() does not pick an empty format.
      */
     write_idx = 0U;
-    for (read_idx = 0U; read_idx < video_class->num_of_formats; read_idx++) {
-        if (video_class->format[read_idx].num_of_frames == 0U) {
+    for (read_idx = 0U; read_idx < video_class->num_of_formats; read_idx++)
+    {
+        if (video_class->format[read_idx].num_of_frames == 0U)
+        {
             continue;
         }
 
-        if (write_idx != read_idx) {
+        if (write_idx != read_idx)
+        {
             video_class->format[write_idx] = video_class->format[read_idx];
         }
         write_idx++;
     }
 
-    if (write_idx != video_class->num_of_formats) {
+    if (write_idx != video_class->num_of_formats)
+    {
         USB_LOG_WRN("UVC filter empty format: %u -> %u\r\n",
                     video_class->num_of_formats, write_idx);
         video_class->num_of_formats = write_idx;
@@ -137,11 +191,10 @@ void usbh_video_stop(struct usbh_video *video_class)
 {
     (void)video_class;
     USB_LOG_INFO("UVC device disconnected\r\n");
-    usbh_video_stream_stop();
-    uvc_app_running = 0;
-#if defined(BSP_USING_XiaoZhi) && defined(BSP_USING_LVGL)
-    uvc_lvgl_refr_resume();
-#endif
+    if (uvc_app_running || uvc_frame_thread_active || uvc_fps_thread_active)
+    {
+        (void)uvc_app_stop();
+    }
 }
 
 /* ---------- FPS print thread ---------- */
@@ -158,18 +211,21 @@ static void uvc_display_fps_record(void)
     rt_tick_t tick_delta;
 
     frame_count++;
-    if ((frame_count % 10U) != 0U) {
+    if ((frame_count % 10U) != 0U)
+    {
         return;
     }
 
     tick_now = rt_tick_get();
-    if (tick_last == 0U) {
+    if (tick_last == 0U)
+    {
         tick_last = tick_now;
         return;
     }
 
     tick_delta = tick_now - tick_last;
-    if (tick_delta > 0U) {
+    if (tick_delta > 0U)
+    {
         g_uvc_display_fps = (10U * RT_TICK_PER_SECOND) / tick_delta;
     }
     tick_last = tick_now;
@@ -180,7 +236,8 @@ static void uvc_frame_keep_latest(struct usbh_videoframe **frame)
     struct usbh_videoframe *latest = *frame;
     struct usbh_videoframe *queued;
 
-    while (usbh_video_stream_dequeue(&queued, 0) == 0) {
+    while (usbh_video_stream_dequeue(&queued, 0) == 0)
+    {
         usbh_video_stream_enqueue(latest);
         latest = queued;
         g_uvc_display_drop_count++;
@@ -191,12 +248,21 @@ static void uvc_frame_keep_latest(struct usbh_videoframe **frame)
 
 static void uvc_fps_thread_entry(void *arg)
 {
-    while (uvc_app_running) {
+    while (uvc_app_running)
+    {
         USB_LOG_INFO("UVC fps:%d disp:%d drop:%u urb:%d\r\n",
                      (int)g_uvc_fps, (int)g_uvc_display_fps,
                      (unsigned)g_uvc_display_drop_count,
                      (int)video_complete_count);
-        rt_thread_mdelay(3000);
+        for (uint8_t i = 0U; (i < 30U) && uvc_app_running; i++)
+        {
+            rt_thread_mdelay(100);
+        }
+    }
+
+    if (uvc_fps_stopped != RT_NULL)
+    {
+        rt_sem_release(uvc_fps_stopped);
     }
 }
 
@@ -216,14 +282,18 @@ static void uvc_frame_thread_entry(void *arg)
     uvc_display_init();
     (void)uvc_ai_app_start(uvc_cam_w, uvc_cam_h);
 
-    while (uvc_app_running) {
+    while (uvc_app_running)
+    {
         ret = usbh_video_stream_dequeue(&frame, RT_TICK_PER_SECOND);
         if (ret < 0)
+        {
             continue;
+        }
 
         if ((frame == RT_NULL) || (frame->frame_buf == RT_NULL) ||
             (frame->frame_bufsize == 0U) || (frame->frame_size == 0U) ||
-            (frame->frame_size > frame->frame_bufsize)) {
+            (frame->frame_size > frame->frame_bufsize))
+        {
             USB_LOG_WRN("UVC bogus frame, skip\r\n");
             continue;
         }
@@ -231,12 +301,14 @@ static void uvc_frame_thread_entry(void *arg)
         uvc_frame_keep_latest(&frame);
 
         if ((frame == RT_NULL) || (frame->frame_buf == RT_NULL) ||
-            (frame->frame_size > frame->frame_bufsize)) {
+            (frame->frame_size > frame->frame_bufsize))
+        {
             continue;
         }
 
         frame_count++;
-        if ((frame_count % 30) == 1) {
+        if ((frame_count % 30) == 1)
+        {
             USB_LOG_INFO("frame #%d  size=%u fmt=%s\r\n",
                          (int)frame_count, (unsigned)frame->frame_size,
                          frame->frame_format == USBH_VIDEO_FORMAT_MJPEG ?
@@ -244,27 +316,34 @@ static void uvc_frame_thread_entry(void *arg)
         }
 
         usbh_video_stream_get_info(&stream_w, &stream_h, RT_NULL);
-        uvc_ai_app_process_frame(frame);
 
-        /* render frame to LCD */
+        /* Show camera first; AI inference (~700ms) must not block LCD refresh. */
         uvc_display_frame(frame,
                           stream_w ? stream_w : uvc_cam_w,
                           stream_h ? stream_h : uvc_cam_h);
         uvc_display_fps_record();
 
+        uvc_ai_app_process_frame(frame);
+
         usbh_video_stream_enqueue(frame);
     }
 
     uvc_ai_app_stop();
+    if (uvc_frame_stopped != RT_NULL)
+    {
+        rt_sem_release(uvc_frame_stopped);
+    }
 }
 
-/* ---------- msh commands ---------- */
+/* ---------- UVC control API ---------- */
 
-static int cmd_usbh_uvc_start(int argc, char **argv)
+rt_bool_t uvc_app_is_running(void)
 {
-    uint8_t fmt = USBH_VIDEO_FORMAT_UNCOMPRESSED;  /* default: YUYV */
-    uint16_t w = 320;
-    uint16_t h = 240;
+    return uvc_app_running ? RT_TRUE : RT_FALSE;
+}
+
+int uvc_app_start(uint8_t fmt, uint16_t w, uint16_t h)
+{
     uint32_t frame_bufsize = UVC_FRAME_BUF_SIZE;
     int ret;
 
@@ -274,17 +353,24 @@ static int cmd_usbh_uvc_start(int argc, char **argv)
         return ret;
     }
 
-    if (uvc_app_running) {
+    if (uvc_app_running)
+    {
         USB_LOG_WRN("UVC already running, stop first\r\n");
         return -1;
     }
 
-    if (argc >= 2) {
-        fmt = atoi(argv[1]);  /* 0 = YUYV, 1 = MJPEG */
+    uvc_clear_stale_thread_active();
+
+    if (uvc_frame_thread_active || uvc_fps_thread_active)
+    {
+        USB_LOG_WRN("UVC previous session is still stopping\r\n");
+        return -RT_EBUSY;
     }
-    if (argc >= 4) {
-        w = atoi(argv[2]);
-        h = atoi(argv[3]);
+
+    if (!uvc_wait_thread_object_idle(&uvc_fps_tcb, "uvc_fps") ||
+        !uvc_wait_thread_object_idle(&uvc_frame_tcb, "uvc_frm"))
+    {
+        return -RT_EBUSY;
     }
 
     uvc_ai_app_enforce_mode(&fmt, &w, &h);
@@ -292,10 +378,12 @@ static int cmd_usbh_uvc_start(int argc, char **argv)
     USB_LOG_INFO("UVC start: %ux%u format=%s\r\n", w, h,
                  fmt == USBH_VIDEO_FORMAT_MJPEG ? "mjpeg" : "yuyv");
 
-    if (fmt == USBH_VIDEO_FORMAT_UNCOMPRESSED) {
+    if (fmt == USBH_VIDEO_FORMAT_UNCOMPRESSED)
+    {
         uint32_t yuyv_size = (uint32_t)w * (uint32_t)h * 2U;
 
-        if ((w == 0U) || (h == 0U) || (yuyv_size > UVC_FRAME_BUF_SIZE)) {
+        if ((w == 0U) || (h == 0U) || (yuyv_size > UVC_FRAME_BUF_SIZE))
+        {
             USB_LOG_ERR("Invalid YUYV frame size: %ux%u (%lu)\r\n",
                         w, h, (unsigned long)yuyv_size);
             return -RT_EINVAL;
@@ -303,9 +391,9 @@ static int cmd_usbh_uvc_start(int argc, char **argv)
         frame_bufsize = yuyv_size;
     }
 
-    /* initialise frame pool (frame_size/format were uninitialized → bogus dequeue) */
     memset(frame_pool, 0, sizeof(frame_pool));
-    for (uint32_t i = 0; i < UVC_FRAME_BUF_COUNT; i++) {
+    for (uint32_t i = 0; i < UVC_FRAME_BUF_COUNT; i++)
+    {
         frame_pool[i].frame_buf = frame_buffer[i];
         frame_pool[i].frame_bufsize = frame_bufsize;
         frame_pool[i].frame_format = fmt;
@@ -317,56 +405,205 @@ static int cmd_usbh_uvc_start(int argc, char **argv)
     g_uvc_display_fps = 0;
     g_uvc_display_drop_count = 0;
 
+    uvc_fps_stopped = rt_sem_create("uvc_fps_done", 0, RT_IPC_FLAG_FIFO);
+    if (uvc_fps_stopped == RT_NULL)
+    {
+        return -RT_ENOMEM;
+    }
+
+    uvc_frame_stopped = rt_sem_create("uvc_frm_done", 0, RT_IPC_FLAG_FIFO);
+    if (uvc_frame_stopped == RT_NULL)
+    {
+        rt_sem_delete(uvc_fps_stopped);
+        uvc_fps_stopped = RT_NULL;
+        return -RT_ENOMEM;
+    }
+
     ret = usbh_video_stream_create(frame_pool, UVC_FRAME_BUF_COUNT);
-    if (ret < 0) {
+    if (ret < 0)
+    {
         USB_LOG_ERR("UVC frame pool create failed: %d\r\n", ret);
+        rt_sem_delete(uvc_frame_stopped);
+        rt_sem_delete(uvc_fps_stopped);
+        uvc_frame_stopped = RT_NULL;
+        uvc_fps_stopped = RT_NULL;
         return ret;
     }
 
 #if defined(BSP_USING_XiaoZhi) && defined(BSP_USING_LVGL)
-    /* LVGL full refresh would overwrite pixels; pause until usbh_uvc_stop. */
-    uvc_lvgl_refr_pause();
+    if (xiaozhi_ui_set_camera_preview_sync(RT_TRUE, rt_tick_from_millisecond(3000)) != RT_EOK)
+    {
+        USB_LOG_WRN("UI camera preview prepare timeout\r\n");
+    }
 #endif
 
-    /* Register stream before consumer threads dequeue (reduces races if host stack errors). */
     usbh_video_stream_start(w, h, fmt);
 
     uvc_app_running = 1;
 
-    /* spawn helper threads */
-    rt_thread_t t;
-
-    t = rt_thread_create("uvc_fps", uvc_fps_thread_entry, NULL,
-                         1024, 20, 10);
-    if (t) rt_thread_startup(t);
-
-    t = rt_thread_create("uvc_frm", uvc_frame_thread_entry, NULL,
-                         65536, 22, 10);
-    if (t == RT_NULL) {
-        USB_LOG_ERR("UVC frame thread create failed\r\n");
+    if (rt_thread_init(&uvc_fps_tcb, "uvc_fps", uvc_fps_thread_entry, RT_NULL,
+                       uvc_fps_stack, sizeof(uvc_fps_stack), 20, 10) != RT_EOK)
+    {
+        USB_LOG_ERR("UVC fps thread init failed\r\n");
         uvc_app_running = 0;
         usbh_video_stream_stop();
 #if defined(BSP_USING_XiaoZhi) && defined(BSP_USING_LVGL)
-        uvc_lvgl_refr_resume();
+        (void)xiaozhi_ui_set_camera_preview_sync(RT_FALSE, rt_tick_from_millisecond(3000));
 #endif
+        rt_sem_delete(uvc_frame_stopped);
+        rt_sem_delete(uvc_fps_stopped);
+        uvc_frame_stopped = RT_NULL;
+        uvc_fps_stopped = RT_NULL;
         return -RT_ENOMEM;
     }
-    rt_thread_startup(t);
+
+    uvc_fps_thread_active = RT_TRUE;
+    rt_thread_startup(&uvc_fps_tcb);
+
+    if (rt_thread_init(&uvc_frame_tcb, "uvc_frm", uvc_frame_thread_entry, RT_NULL,
+                       uvc_frame_stack, sizeof(uvc_frame_stack), 22, 10) != RT_EOK)
+    {
+        USB_LOG_ERR("UVC frame thread init failed\r\n");
+        uvc_app_running = 0;
+        usbh_video_stream_stop();
+        if (uvc_fps_stopped != RT_NULL)
+        {
+            (void)rt_sem_take(uvc_fps_stopped, rt_tick_from_millisecond(500));
+        }
+        uvc_wait_thread_object_idle(&uvc_fps_tcb, "uvc_fps");
+        uvc_fps_thread_active = RT_FALSE;
+#if defined(BSP_USING_XiaoZhi) && defined(BSP_USING_LVGL)
+        (void)xiaozhi_ui_set_camera_preview_sync(RT_FALSE, rt_tick_from_millisecond(3000));
+#endif
+        rt_sem_delete(uvc_frame_stopped);
+        rt_sem_delete(uvc_fps_stopped);
+        uvc_frame_stopped = RT_NULL;
+        uvc_fps_stopped = RT_NULL;
+        return -RT_ENOMEM;
+    }
+
+    uvc_frame_thread_active = RT_TRUE;
+    rt_thread_startup(&uvc_frame_tcb);
 
     return 0;
+}
+
+int uvc_app_stop(void)
+{
+    rt_bool_t frame_done = RT_TRUE;
+    rt_bool_t fps_done = RT_TRUE;
+
+    if (uvc_stop_busy)
+    {
+        return 0;
+    }
+
+    if ((!uvc_app_running) && (!uvc_frame_thread_active) && (!uvc_fps_thread_active))
+    {
+        return 0;
+    }
+
+    uvc_stop_busy = RT_TRUE;
+    uvc_app_running = 0;
+    usbh_video_stream_stop();
+
+    if (uvc_frame_thread_active && (uvc_frame_stopped != RT_NULL))
+    {
+        frame_done = (rt_sem_take(uvc_frame_stopped, rt_tick_from_millisecond(3000)) == RT_EOK);
+    }
+
+    if (uvc_fps_thread_active && (uvc_fps_stopped != RT_NULL))
+    {
+        fps_done = (rt_sem_take(uvc_fps_stopped, rt_tick_from_millisecond(500)) == RT_EOK);
+    }
+
+    if (!frame_done || !fps_done)
+    {
+        USB_LOG_WRN("UVC stop timeout: frame=%d fps=%d (threads still running)\r\n",
+                    frame_done ? 1 : 0, fps_done ? 1 : 0);
+        uvc_stop_busy = RT_FALSE;
+        return -RT_ETIMEOUT;
+    }
+
+#if defined(BSP_USING_XiaoZhi) && defined(BSP_USING_LVGL)
+    (void)xiaozhi_ui_set_camera_preview_sync(RT_FALSE, rt_tick_from_millisecond(3000));
+#endif
+
+    if (uvc_frame_thread_active)
+    {
+        (void)uvc_wait_thread_object_idle(&uvc_frame_tcb, "uvc_frm");
+        uvc_frame_thread_active = RT_FALSE;
+    }
+
+    if (uvc_fps_thread_active)
+    {
+        (void)uvc_wait_thread_object_idle(&uvc_fps_tcb, "uvc_fps");
+        uvc_fps_thread_active = RT_FALSE;
+    }
+
+    uvc_clear_stale_thread_active();
+
+    if (uvc_frame_stopped != RT_NULL)
+    {
+        rt_sem_delete(uvc_frame_stopped);
+        uvc_frame_stopped = RT_NULL;
+    }
+
+    if (uvc_fps_stopped != RT_NULL)
+    {
+        rt_sem_delete(uvc_fps_stopped);
+        uvc_fps_stopped = RT_NULL;
+    }
+
+    uvc_stop_busy = RT_FALSE;
+    USB_LOG_INFO("UVC stopped\r\n");
+    return 0;
+}
+
+/* ---------- msh commands ---------- */
+
+static int cmd_usbh_uvc_start(int argc, char **argv)
+{
+    uint8_t fmt = USBH_VIDEO_FORMAT_UNCOMPRESSED;
+    uint16_t w = 320;
+    uint16_t h = 240;
+
+    if (argc >= 2)
+    {
+        fmt = (uint8_t)atoi(argv[1]);
+    }
+    if (argc >= 4)
+    {
+        w = (uint16_t)atoi(argv[2]);
+        h = (uint16_t)atoi(argv[3]);
+    }
+
+    return uvc_app_start(fmt, w, h);
 }
 MSH_CMD_EXPORT_ALIAS(cmd_usbh_uvc_start, usbh_uvc_start,
                      Start UVC stream: usbh_uvc_start [fmt] [w] [h]);
 
 static int cmd_usbh_uvc_stop(int argc, char **argv)
 {
-    uvc_app_running = 0;
-    rt_thread_mdelay(100);  /* let helper threads notice the flag and exit */
-    usbh_video_stream_stop();
-#if defined(BSP_USING_XiaoZhi) && defined(BSP_USING_LVGL)
-    uvc_lvgl_refr_resume();
-#endif
-    USB_LOG_INFO("UVC stopped\r\n");
-    return 0;
+    int ret;
+
+    (void)argc;
+    (void)argv;
+
+    ret = uvc_app_stop();
+    if (ret == 0)
+    {
+        rt_kprintf("uvc: stopped\n");
+    }
+    else if (ret == -RT_ETIMEOUT)
+    {
+        rt_kprintf("uvc: stop timeout (threads still exiting)\n");
+    }
+    else
+    {
+        rt_kprintf("uvc: stop failed (%d)\n", ret);
+    }
+
+    return ret;
 }
 MSH_CMD_EXPORT_ALIAS(cmd_usbh_uvc_stop, usbh_uvc_stop, Stop UVC stream);

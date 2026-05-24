@@ -1,4 +1,7 @@
 #include "mcp_server.h"
+#ifdef BSP_USING_DEEPCRAFT_AI
+#include "vision_tools.h"
+#endif
 #include <algorithm>
 #include <cstring>
 #include "../iot/thing_manager.h"
@@ -139,6 +142,11 @@ void McpServer::AddCommonTools()
         });
     }
 #endif
+
+#ifdef BSP_USING_DEEPCRAFT_AI
+    AddVisionMcpTools(*this);
+#endif
+
     // Restore the original tools list to the end of the tools list
     tools_.insert(tools_.end(), original_tools.begin(), original_tools.end());
 }

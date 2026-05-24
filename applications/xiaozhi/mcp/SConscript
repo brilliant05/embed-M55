@@ -1,8 +1,11 @@
 from building import *
 
+import os
+
 cwd = GetCurrentDir()
+uvc_ai = os.path.abspath(os.path.join(cwd, '..', '..', 'uvc_ai'))
 src = Glob('*.cpp') + Glob('*.c')
-CPPPATH = [cwd]
+CPPPATH = [cwd, uvc_ai]
 
 group = DefineGroup('xiaozhi_mcp', src, depend = [''], CPPPATH = CPPPATH)
 

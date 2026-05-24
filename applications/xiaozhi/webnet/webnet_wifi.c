@@ -36,6 +36,8 @@ extern int ws_xiaozhi_init(void);
 #define WIFI_CONNECT_MAX_RETRY  3
 #define WIFI_CONNECT_TIMEOUT_S  15
 #define SD_MOUNT_TIMEOUT_S      10
+#define WIFI_CONFIG_DIR         "/flash"
+#define WIFI_STORAGE_POLL_MS    500
 
 /*****************************************************************************
  * Static Variables
@@ -67,6 +69,57 @@ static void wifi_ap_build_runtime_config(void)
                 WIFI_AP_PASSWORD);
 }
 
+static rt_bool_t wifi_config_storage_ready(void)
+{
+    struct stat st;
+    int fd;
+
+    if (stat(WIFI_CONFIG_DIR, &st) != 0)
+    {
+        return RT_FALSE;
+    }
+
+    fd = open(WIFI_CONFIG_FILE, O_RDONLY);
+    if (fd >= 0)
+    {
+        close(fd);
+        return RT_TRUE;
+    }
+
+    fd = open(WIFI_CONFIG_DIR "/.wifi_probe", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+    {
+        return RT_FALSE;
+    }
+
+    close(fd);
+    unlink(WIFI_CONFIG_DIR "/.wifi_probe");
+    return RT_TRUE;
+}
+
+static rt_bool_t wifi_wait_config_storage(rt_uint32_t timeout_ms)
+{
+    rt_uint32_t waited = 0;
+
+    while (waited <= timeout_ms)
+    {
+        if (wifi_config_storage_ready())
+        {
+            return RT_TRUE;
+        }
+
+        if (waited == timeout_ms)
+        {
+            break;
+        }
+
+        rt_thread_mdelay(WIFI_STORAGE_POLL_MS);
+        waited += WIFI_STORAGE_POLL_MS;
+    }
+
+    return RT_FALSE;
+}
+
 /*****************************************************************************
  * Private Functions - Configuration
  *****************************************************************************/
@@ -90,6 +143,12 @@ static rt_err_t wifi_config_save(const char *ssid, const char *password)
         return -RT_EINVAL;
     }
 
+    if (!wifi_wait_config_storage(3000))
+    {
+        LOG_E("Config storage not writable: %s errno=%d", WIFI_CONFIG_DIR, rt_get_errno());
+        return -RT_ERROR;
+    }
+
     /* Create JSON object */
     root = cJSON_CreateObject();
     if (!root)
@@ -111,7 +170,7 @@ static rt_err_t wifi_config_save(const char *ssid, const char *password)
     }
 
     /* Write to file */
-    fd = open(WIFI_CONFIG_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0);
+    fd = open(WIFI_CONFIG_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd >= 0)
     {
         int len = rt_strlen(json_str);
@@ -129,7 +188,7 @@ static rt_err_t wifi_config_save(const char *ssid, const char *password)
     }
     else
     {
-        LOG_E("Open config file failed: %s", WIFI_CONFIG_FILE);
+        LOG_E("Open config file failed: %s errno=%d", WIFI_CONFIG_FILE, rt_get_errno());
         ret = -RT_ERROR;
     }
 
@@ -153,7 +212,6 @@ static rt_err_t wifi_config_load(char *ssid, int ssid_len, char *password, int p
     char buf[256] = {0};
     cJSON *root = RT_NULL;
     cJSON *item = RT_NULL;
-    rt_err_t ret = -RT_ERROR;
 
     if (!ssid || !password)
     {
@@ -548,23 +606,15 @@ void wifi_manager_init(void)
     rt_wlan_register_event_handler(RT_WLAN_EVT_READY, wlan_ready_handler, RT_NULL);
     rt_wlan_register_event_handler(RT_WLAN_EVT_STA_DISCONNECTED, wlan_disconnect_handler, RT_NULL);
 
-    /* Wait for filesystem mount */
+    /* Wait for writable flash filesystem */
     LOG_I("Waiting for filesystem mount...");
-    for (int i = 0; i < (SD_MOUNT_TIMEOUT_S * 2); i++)
+    if (wifi_wait_config_storage(SD_MOUNT_TIMEOUT_S * 1000))
     {
-        rt_thread_mdelay(500);
-        int fd = open(WIFI_CONFIG_FILE, O_RDONLY);
-        if (fd >= 0)
-        {
-            close(fd);
-            break;
-        }
-        /* Check if /flash directory exists */
-        struct stat st;
-        if (stat("/flash", &st) == 0)
-        {
-            break;
-        }
+        LOG_I("Config storage ready: %s", WIFI_CONFIG_DIR);
+    }
+    else
+    {
+        LOG_W("Config storage not ready, AP mode can still start");
     }
 
     /* Try to connect with saved config */

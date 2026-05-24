@@ -39,6 +39,11 @@ extern void *frame_buffer2;
 /* Last px_map passed to Cy_GFXSS_Set_FrameBuffer (the buffer the panel is showing). */
 void *lv_port_disp_get_scanout_fb(void);
 
+/**
+ * @brief Fill both LVGL frame buffers with black (before UVC full-screen preview).
+ */
+void lv_port_disp_clear_buffers(void);
+
 /*******************************************************************************
 * Function Prototypes
 *******************************************************************************/

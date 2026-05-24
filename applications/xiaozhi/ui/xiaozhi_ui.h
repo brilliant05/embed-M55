@@ -12,6 +12,7 @@
 #define __XIAOZHI_UI_H__
 
 #include <rtthread.h>
+#include <rtdef.h>
 #include <stdlib.h>
 #include <stdbool.h>
 
@@ -100,6 +101,17 @@ void xiaozhi_ui_update_charging_status(bool is_charging);
  * @note Bluetooth functionality not implemented
  */
 void xiaozhi_ui_update_ble_status(bool connected);
+
+/**
+ * @brief Hide or restore XiaoZhi UI overlays for UVC camera full-screen preview.
+ * @param preview_on RT_TRUE: hide emoji/header/text; RT_FALSE: restore.
+ */
+void xiaozhi_ui_set_camera_preview(rt_bool_t preview_on);
+
+/**
+ * @brief Same as set_camera_preview but runs on xz_ui and blocks until applied.
+ */
+rt_err_t xiaozhi_ui_set_camera_preview_sync(rt_bool_t preview_on, rt_int32_t timeout);
 
 /* Legacy API Compatibility - Keep for backward compatibility */
 

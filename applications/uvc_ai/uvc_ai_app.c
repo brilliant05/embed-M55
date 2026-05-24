@@ -46,6 +46,7 @@ typedef struct {
     uint16_t src_height;
     rt_thread_t worker_thread;
     rt_sem_t worker_sem;
+    rt_sem_t worker_done;
     uint8_t *worker_frame_buf;
     uvc_ai_result_t latest_result;
 } uvc_ai_app_ctx_t;
@@ -54,6 +55,36 @@ static uvc_ai_app_ctx_t g_uvc_ai_app;
 /* Large worker stack: keep in SoCMEM (DTCM is only 256 KiB). */
 static UVC_AI_WORKER_STACK_SECTION rt_uint8_t g_uvc_ai_worker_stack[UVC_AI_WORKER_STACK_SIZE];
 static struct rt_thread g_uvc_ai_worker_tcb;
+
+static void uvc_ai_wait_worker_tcb_idle(void)
+{
+    uint32_t wait_ms = 500U;
+    struct rt_thread *tcb = &g_uvc_ai_worker_tcb;
+
+    while (wait_ms > 0U)
+    {
+        if (rt_object_get_type((rt_object_t)tcb) != RT_Object_Class_Thread)
+        {
+            return;
+        }
+
+        if ((tcb->stat & RT_THREAD_STAT_MASK) == RT_THREAD_CLOSE)
+        {
+            rt_thread_mdelay(5);
+            return;
+        }
+
+        rt_thread_mdelay(10);
+        if (wait_ms >= 10U)
+        {
+            wait_ms -= 10U;
+        }
+        else
+        {
+            wait_ms = 0U;
+        }
+    }
+}
 
 static const uint16_t g_uvc_ai_class_colors[UVC_AI_NUM_CLASSES] = {
     UVC_RGB565(227, 66, 24),   /* red_light */
@@ -494,6 +525,11 @@ static void uvc_ai_app_worker_thread_entry(void *parameter)
 
         g_uvc_ai_app.worker_busy = RT_FALSE;
     }
+
+    if (g_uvc_ai_app.worker_done != RT_NULL)
+    {
+        rt_sem_release(g_uvc_ai_app.worker_done);
+    }
 }
 
 static void uvc_ai_app_overlay_cb(const uvc_display_overlay_info_t *info, void *user_ctx)
@@ -609,7 +645,10 @@ int uvc_ai_app_start(uint16_t src_width, uint16_t src_height)
     g_uvc_ai_app.worker_frame_buf = rt_malloc(UVC_AI_FRAME_BYTES);
     if (g_uvc_ai_app.worker_frame_buf != RT_NULL) {
         g_uvc_ai_app.worker_sem = rt_sem_create("uvc_aiwk", 0, RT_IPC_FLAG_FIFO);
-        if (g_uvc_ai_app.worker_sem != RT_NULL) {
+        g_uvc_ai_app.worker_done = rt_sem_create("uvc_wkdn", 0, RT_IPC_FLAG_FIFO);
+        if ((g_uvc_ai_app.worker_sem != RT_NULL) && (g_uvc_ai_app.worker_done != RT_NULL))
+        {
+            uvc_ai_wait_worker_tcb_idle();
             g_uvc_ai_app.worker_running = RT_TRUE;
             g_uvc_ai_app.worker_busy = RT_FALSE;
             thread_ret = rt_thread_init(&g_uvc_ai_worker_tcb,
@@ -623,26 +662,50 @@ int uvc_ai_app_start(uint16_t src_width, uint16_t src_height)
             if (thread_ret == RT_EOK) {
                 g_uvc_ai_app.worker_thread = &g_uvc_ai_worker_tcb;
                 rt_thread_startup(g_uvc_ai_app.worker_thread);
-            } else {
+            }
+            else
+            {
                 g_uvc_ai_app.worker_thread = RT_NULL;
                 g_uvc_ai_app.worker_running = RT_FALSE;
                 rt_sem_delete(g_uvc_ai_app.worker_sem);
                 g_uvc_ai_app.worker_sem = RT_NULL;
+                rt_sem_delete(g_uvc_ai_app.worker_done);
+                g_uvc_ai_app.worker_done = RT_NULL;
                 USB_LOG_WRN("AI worker thread init failed (%d), fallback to sync\r\n", thread_ret);
             }
-        } else {
+        }
+        else
+        {
+            if (g_uvc_ai_app.worker_sem != RT_NULL)
+            {
+                rt_sem_delete(g_uvc_ai_app.worker_sem);
+                g_uvc_ai_app.worker_sem = RT_NULL;
+            }
+            if (g_uvc_ai_app.worker_done != RT_NULL)
+            {
+                rt_sem_delete(g_uvc_ai_app.worker_done);
+                g_uvc_ai_app.worker_done = RT_NULL;
+            }
             USB_LOG_WRN("AI worker semaphore create failed, fallback to sync\r\n");
         }
     } else {
         USB_LOG_WRN("AI worker buffer alloc failed, fallback to sync\r\n");
     }
 
-    if ((g_uvc_ai_app.worker_thread == RT_NULL) || (g_uvc_ai_app.worker_sem == RT_NULL)) {
-        if (g_uvc_ai_app.worker_sem != RT_NULL) {
+    if ((g_uvc_ai_app.worker_thread == RT_NULL) || (g_uvc_ai_app.worker_sem == RT_NULL))
+    {
+        if (g_uvc_ai_app.worker_sem != RT_NULL)
+        {
             rt_sem_delete(g_uvc_ai_app.worker_sem);
             g_uvc_ai_app.worker_sem = RT_NULL;
         }
-        if (g_uvc_ai_app.worker_frame_buf != RT_NULL) {
+        if (g_uvc_ai_app.worker_done != RT_NULL)
+        {
+            rt_sem_delete(g_uvc_ai_app.worker_done);
+            g_uvc_ai_app.worker_done = RT_NULL;
+        }
+        if (g_uvc_ai_app.worker_frame_buf != RT_NULL)
+        {
             rt_free(g_uvc_ai_app.worker_frame_buf);
             g_uvc_ai_app.worker_frame_buf = RT_NULL;
         }
@@ -699,55 +762,58 @@ void uvc_ai_app_process_frame(const struct usbh_videoframe *frame)
 
 void uvc_ai_app_stop(void)
 {
-    uint32_t wait_ms = 200U;
-    uint32_t detach_wait_ms = 200U;
+    rt_bool_t worker_done = RT_TRUE;
 
-    if (!g_uvc_ai_app.started) {
+    if (!g_uvc_ai_app.started)
+    {
         return;
     }
 
     uvc_display_set_overlay_callback(RT_NULL, RT_NULL);
 
-    if (g_uvc_ai_app.worker_thread != RT_NULL) {
+    if (g_uvc_ai_app.worker_thread != RT_NULL)
+    {
         g_uvc_ai_app.worker_running = RT_FALSE;
-        if (g_uvc_ai_app.worker_sem != RT_NULL) {
+        if (g_uvc_ai_app.worker_sem != RT_NULL)
+        {
             (void)rt_sem_release(g_uvc_ai_app.worker_sem);
         }
 
-        while (g_uvc_ai_app.worker_busy && (wait_ms > 0U)) {
-            rt_thread_mdelay(10);
-            if (wait_ms >= 10U) {
-                wait_ms -= 10U;
-            } else {
-                wait_ms = 0U;
-            }
+        if (g_uvc_ai_app.worker_done != RT_NULL)
+        {
+            worker_done = (rt_sem_take(g_uvc_ai_app.worker_done,
+                                      rt_tick_from_millisecond(3000)) == RT_EOK);
         }
 
-        while (detach_wait_ms > 0U) {
-            rt_err_t detach_ret = rt_thread_detach(&g_uvc_ai_worker_tcb);
-
-            if (detach_ret == RT_EOK) {
-                break;
-            }
-
-            rt_thread_mdelay(10);
-            detach_wait_ms -= 10U;
+        if (!worker_done)
+        {
+            USB_LOG_WRN("AI worker stop timeout\r\n");
         }
+
         g_uvc_ai_app.worker_thread = RT_NULL;
     }
 
-    if (g_uvc_ai_app.worker_sem != RT_NULL) {
+    if (g_uvc_ai_app.worker_sem != RT_NULL)
+    {
         rt_sem_delete(g_uvc_ai_app.worker_sem);
         g_uvc_ai_app.worker_sem = RT_NULL;
     }
 
-    if (g_uvc_ai_app.worker_frame_buf != RT_NULL) {
+    if (g_uvc_ai_app.worker_done != RT_NULL)
+    {
+        rt_sem_delete(g_uvc_ai_app.worker_done);
+        g_uvc_ai_app.worker_done = RT_NULL;
+    }
+
+    if (g_uvc_ai_app.worker_frame_buf != RT_NULL)
+    {
         rt_free(g_uvc_ai_app.worker_frame_buf);
         g_uvc_ai_app.worker_frame_buf = RT_NULL;
     }
     g_uvc_ai_app.worker_busy = RT_FALSE;
 
-    if (g_uvc_ai_app.ai_ready) {
+    if (g_uvc_ai_app.ai_ready)
+    {
         uvc_ai_deinit();
         g_uvc_ai_app.ai_ready = RT_FALSE;
     }

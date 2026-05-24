@@ -86,6 +86,13 @@ void *lv_port_disp_get_scanout_fb(void)
     return frame_buffer1;
 }
 
+void lv_port_disp_clear_buffers(void)
+{
+    memset(disp_buf1, 0, sizeof(disp_buf1));
+    memset(disp_buf2, 0, sizeof(disp_buf2));
+    s_lv_port_last_scanout_fb = disp_buf1;
+}
+
 
 /*******************************************************************************
 * Function Name: lv_port_disp_init

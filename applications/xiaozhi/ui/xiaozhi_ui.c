@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <lvgl.h>
 #include "xiaozhi_ui.h"
+#include "lv_port_disp.h"
 
 /*****************************************************************************
  * Macro Definitions
@@ -59,7 +60,8 @@ typedef enum
     UI_CMD_SHOW_AP_INFO,
     UI_CMD_SHOW_CONNECTING,
     UI_CMD_UPDATE_BATTERY,
-    UI_CMD_UPDATE_CHARGE_STATUS
+    UI_CMD_UPDATE_CHARGE_STATUS,
+    UI_CMD_SET_CAMERA_PREVIEW
     /* UI_CMD_UPDATE_BLE_STATUS - Bluetooth not used */
 } ui_cmd_t;
 
@@ -112,6 +114,10 @@ static lv_obj_t *s_emoji_container;
 static lv_obj_t *s_main_container;
 static lv_obj_t *s_header_row;
 static lv_obj_t *s_img_container;
+static lv_obj_t *s_text_container;
+static rt_bool_t s_camera_preview_on;
+static struct rt_semaphore s_camera_preview_done;
+static volatile rt_bool_t s_camera_preview_sync_wait;
 
 /* Battery and status */
 static lv_obj_t *s_battery_fill = NULL;
@@ -235,8 +241,9 @@ static rt_err_t ui_objects_init(void)
 
     /* Create main container - Flex Column layout */
 
-        extern lv_obj_t * lv_example_virtual3d_animated_emoji(lv_obj_t * p_container) ;
-    s_emoji_container = lv_example_virtual3d_animated_emoji(screen) ;
+    extern lv_obj_t *lv_example_virtual3d_animated_emoji(lv_obj_t *p_container);
+
+    s_emoji_container = lv_example_virtual3d_animated_emoji(screen);
     /* Header row container */
     s_header_row = lv_obj_create(screen);
     lv_obj_remove_flag(s_header_row, LV_OBJ_FLAG_SCROLLABLE);
@@ -320,17 +327,17 @@ static rt_err_t ui_objects_init(void)
 
     /* Create emoji objects - centered in img_container */
     /* Text container for output */
-    lv_obj_t *text_container = lv_obj_create(screen);
-    lv_obj_align(text_container, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_obj_remove_flag(text_container, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(text_container, scr_width, scr_height * 0.2);
-    lv_obj_set_style_bg_opa(text_container, LV_OPA_0, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_border_width(text_container, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_text_color(text_container, lv_color_hex(0xffffff), LV_PART_MAIN | LV_STATE_DEFAULT);
-    lv_obj_set_style_pad_all(text_container, SCALE_DPX(20), LV_PART_MAIN | LV_STATE_DEFAULT);
+    s_text_container = lv_obj_create(screen);
+    lv_obj_align(s_text_container, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_remove_flag(s_text_container, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(s_text_container, scr_width, scr_height * 0.2);
+    lv_obj_set_style_bg_opa(s_text_container, LV_OPA_0, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_width(s_text_container, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_color(s_text_container, lv_color_hex(0xffffff), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_pad_all(s_text_container, SCALE_DPX(20), LV_PART_MAIN | LV_STATE_DEFAULT);
 
     /* Output label */
-    s_label_output = lv_label_create(text_container);
+    s_label_output = lv_label_create(s_text_container);
     lv_label_set_long_mode(s_label_output, LV_LABEL_LONG_WRAP);
     lv_obj_add_style(s_label_output, &s_style_20, 0);
     lv_obj_set_width(s_label_output, LV_PCT(90));
@@ -339,7 +346,7 @@ static rt_err_t ui_objects_init(void)
     lv_obj_align(s_label_output, LV_ALIGN_TOP_MID, 0, 0);
 
     /* Info label */
-    s_label_info = lv_label_create(text_container);
+    s_label_info = lv_label_create(s_text_container);
     lv_label_set_long_mode(s_label_info, LV_LABEL_LONG_WRAP);
     lv_obj_add_style(s_label_info, &s_style_20, 0);
     lv_obj_set_width(s_label_info, LV_PCT(90));
@@ -408,6 +415,84 @@ static int ui_find_emoji_index(const char *name)
 static void ui_show_emoji(int index)
 {
     qday_show_emoji_by_rtt_info(index);
+}
+
+/**
+ * @brief Hide XiaoZhi overlays so UVC preview is not covered by 3D emoji / labels.
+ */
+static void ui_apply_camera_preview(rt_bool_t preview_on)
+{
+    if (preview_on == s_camera_preview_on)
+    {
+        goto done;
+    }
+
+    if (preview_on)
+    {
+        lv_display_t *disp = lv_display_get_default();
+
+        s_camera_preview_on = RT_TRUE;
+        lv_timer_enable(false);
+
+        if (disp != RT_NULL)
+        {
+            lv_display_enable_invalidation(disp, false);
+        }
+
+        if (s_emoji_container != RT_NULL)
+        {
+            lv_obj_add_flag(s_emoji_container, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (s_header_row != RT_NULL)
+        {
+            lv_obj_add_flag(s_header_row, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (s_text_container != RT_NULL)
+        {
+            lv_obj_add_flag(s_text_container, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (s_label_adc != RT_NULL)
+        {
+            lv_obj_add_flag(s_label_adc, LV_OBJ_FLAG_HIDDEN);
+        }
+
+        lv_port_disp_clear_buffers();
+
+        if (disp != RT_NULL)
+        {
+            lv_display_enable_invalidation(disp, true);
+        }
+    }
+    else
+    {
+        s_camera_preview_on = RT_FALSE;
+
+        if (s_label_adc != RT_NULL)
+        {
+            lv_obj_clear_flag(s_label_adc, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (s_text_container != RT_NULL)
+        {
+            lv_obj_clear_flag(s_text_container, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (s_header_row != RT_NULL)
+        {
+            lv_obj_clear_flag(s_header_row, LV_OBJ_FLAG_HIDDEN);
+        }
+        if (s_emoji_container != RT_NULL)
+        {
+            lv_obj_clear_flag(s_emoji_container, LV_OBJ_FLAG_HIDDEN);
+        }
+
+        lv_timer_enable(true);
+    }
+
+done:
+    if (s_camera_preview_sync_wait)
+    {
+        s_camera_preview_sync_wait = RT_FALSE;
+        rt_sem_release(&s_camera_preview_done);
+    }
 }
 
 /**
@@ -498,6 +583,10 @@ static void ui_process_message(const ui_msg_t *msg)
         }
         break;
 
+    case UI_CMD_SET_CAMERA_PREVIEW:
+        ui_apply_camera_preview(msg->data[0] == '1');
+        break;
+
     /* UI_CMD_UPDATE_BLE_STATUS - Bluetooth not used */
     /* case UI_CMD_UPDATE_BLE_STATUS: */
     /*     if (s_img_ble) { */
@@ -586,9 +675,18 @@ static void ui_thread_entry(void *args)
             ui_process_message(&msg);
         }
 
-        period_ms = lv_task_handler();
-        if(period_ms == LV_NO_TIMER_READY || period_ms > 100)
+        if (!s_camera_preview_on)
+        {
+            period_ms = lv_task_handler();
+            if (period_ms == LV_NO_TIMER_READY || period_ms > 100)
+            {
+                period_ms = 20;
+            }
+        }
+        else
+        {
             period_ms = 20;
+        }
 
         rt_thread_mdelay(period_ms);
     }
@@ -604,6 +702,7 @@ void xiaozhi_ui_init(void)
 
     /* Initialize synchronization primitives */
     rt_sem_init(&s_ui_init_sem, "ui_sem", 0, RT_IPC_FLAG_PRIO);
+    rt_sem_init(&s_camera_preview_done, "ui_cam", 0, RT_IPC_FLAG_PRIO);
     rt_mq_init(&s_ui_mq, "ui_mq", s_mq_pool, sizeof(ui_msg_t),
                sizeof(s_mq_pool), RT_IPC_FLAG_FIFO);
 
@@ -678,6 +777,38 @@ void xiaozhi_ui_update_ble_status(bool connected)
     /* Bluetooth functionality not implemented */
     LOG_W("Bluetooth status update not implemented");
     /* If needed in future, implement with different approach */
+}
+
+void xiaozhi_ui_set_camera_preview(rt_bool_t preview_on)
+{
+    ui_send_message(UI_CMD_SET_CAMERA_PREVIEW, preview_on ? "1" : "0", "0");
+}
+
+rt_err_t xiaozhi_ui_set_camera_preview_sync(rt_bool_t preview_on, rt_int32_t timeout)
+{
+    ui_msg_t msg;
+    rt_err_t ret;
+
+    msg.cmd = UI_CMD_SET_CAMERA_PREVIEW;
+    msg.data[0] = preview_on ? '1' : '0';
+    msg.data[1] = '\0';
+
+    s_camera_preview_sync_wait = RT_TRUE;
+    ret = rt_mq_send(&s_ui_mq, &msg, sizeof(msg));
+    if (ret != RT_EOK)
+    {
+        s_camera_preview_sync_wait = RT_FALSE;
+        return ret;
+    }
+
+    ret = rt_sem_take(&s_camera_preview_done, timeout);
+    if (ret != RT_EOK)
+    {
+        s_camera_preview_sync_wait = RT_FALSE;
+        LOG_W("camera preview sync timeout (on=%d)", preview_on ? 1 : 0);
+    }
+
+    return ret;
 }
 
 
