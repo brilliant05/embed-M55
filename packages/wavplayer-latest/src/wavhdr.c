@@ -90,28 +90,85 @@ int wavheader_init(struct wav_header *header, int sample_rate, int channels, int
 
     rt_memcpy(header->data_id, "data", 4);
     header->data_datasize = datasize;
+    header->data_offset = 44;
 
     return 0;
 }
 
 int wavheader_read(struct wav_header *header, FILE *fp)
 {
+    char chunk_id[4];
+    int chunk_size;
+    int fmt_found = 0;
+    int data_found = 0;
+
     if (fp == NULL)
         return -1;
 
-    fread(header->riff_id, 4, 1, fp);
+    if (header == NULL)
+        return -1;
+
+    rt_memset(header, 0, sizeof(*header));
+
+    if (fread(header->riff_id, 4, 1, fp) != 1)
+        return -1;
     header->riff_datasize = get_int(fp);
-    fread(header->riff_type, 4, 1, fp);
-    fread(header->fmt_id, 4, 1, fp);
-    header->fmt_datasize = get_int(fp);
-    header->fmt_compression_code = get_sint(fp);
-    header->fmt_channels = get_sint(fp);
-    header->fmt_sample_rate = get_int(fp);
-    header->fmt_avg_bytes_per_sec = get_int(fp);
-    header->fmt_block_align = get_sint(fp);
-    header->fmt_bit_per_sample = get_sint(fp);
-    fread(header->data_id, 4, 1, fp);
-    header->data_datasize = get_int(fp);
+    if (fread(header->riff_type, 4, 1, fp) != 1)
+        return -1;
+
+    if ((rt_memcmp(header->riff_id, "RIFF", 4) != 0) ||
+        (rt_memcmp(header->riff_type, "WAVE", 4) != 0))
+    {
+        return -1;
+    }
+
+    while (!data_found)
+    {
+        if (fread(chunk_id, 4, 1, fp) != 1)
+            return -1;
+
+        chunk_size = get_int(fp);
+        if (chunk_size < 0)
+            return -1;
+
+        if (rt_memcmp(chunk_id, "fmt ", 4) == 0)
+        {
+            if (chunk_size < 16)
+                return -1;
+
+            rt_memcpy(header->fmt_id, chunk_id, 4);
+            header->fmt_datasize = chunk_size;
+            header->fmt_compression_code = get_sint(fp);
+            header->fmt_channels = get_sint(fp);
+            header->fmt_sample_rate = get_int(fp);
+            header->fmt_avg_bytes_per_sec = get_int(fp);
+            header->fmt_block_align = get_sint(fp);
+            header->fmt_bit_per_sample = get_sint(fp);
+            if (chunk_size > 16)
+            {
+                fseek(fp, chunk_size - 16, SEEK_CUR);
+            }
+            if (chunk_size & 1)
+            {
+                fseek(fp, 1, SEEK_CUR);
+            }
+            fmt_found = 1;
+        }
+        else if (rt_memcmp(chunk_id, "data", 4) == 0)
+        {
+            rt_memcpy(header->data_id, chunk_id, 4);
+            header->data_datasize = chunk_size;
+            header->data_offset = ftell(fp);
+            data_found = 1;
+        }
+        else
+        {
+            fseek(fp, chunk_size + (chunk_size & 1), SEEK_CUR);
+        }
+    }
+
+    if (!fmt_found)
+        return -1;
 
     return 0;
 }
