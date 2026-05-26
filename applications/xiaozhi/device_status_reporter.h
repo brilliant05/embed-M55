@@ -1,0 +1,29 @@
+/*
+ * Copyright (c) 2006-2026, RT-Thread Development Team
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Change Logs:
+ * Date           Author       Notes
+ * 2026-05-26     RT-Thread    Device status reporter
+ */
+
+#ifndef __DEVICE_STATUS_REPORTER_H__
+#define __DEVICE_STATUS_REPORTER_H__
+
+#include <rtthread.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+int device_status_reporter_init(void);
+int device_status_report_now(void);
+void device_status_reporter_set_url(const char *url);
+void device_status_reporter_set_device_code(const char *device_code);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* __DEVICE_STATUS_REPORTER_H__ */

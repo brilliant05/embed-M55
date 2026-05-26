@@ -30,6 +30,7 @@
 extern void xiaozhi_ui_init(void);
 extern rt_err_t xiaozhi_ui_wait_ready(rt_int32_t timeout);
 extern void wifi_manager_init(void);
+extern int device_status_reporter_init(void);
 #ifdef BSP_USING_DEEPCRAFT_AI
 #include "cy_device_headers_ns.h"
 #include "usbh_core.h"
@@ -65,6 +66,10 @@ int main(void)
         LOG_W("vision_service_init failed");
     }
 #endif
+    if (device_status_reporter_init() != RT_EOK)
+    {
+        LOG_W("device_status_reporter_init failed");
+    }
 #endif
     return 0;
 }
