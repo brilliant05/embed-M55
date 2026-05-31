@@ -32,8 +32,12 @@
 #define SOS_PHONE_LEN       24
 #define SOS_ALERT_REPEAT    3
 #define SOS_PROFILE_URL_LEN 224
+#define SOS_EVENT_URL_LEN   224
 #define SOS_PROFILE_THREAD_STACK 4096
 #define SOS_PROFILE_THREAD_PRIO 24
+#define SOS_EVENT_THREAD_STACK 4096
+#define SOS_EVENT_THREAD_PRIO 24
+#define SOS_EVENT_REPORT_COOLDOWN_MS 30000
 #define SOS_PROFILE_RETRY_INTERVAL_MS 30000
 #define SOS_PROFILE_FETCH_INTERVAL_MS 300000
 
@@ -44,6 +48,14 @@ static rt_bool_t s_sos_active = RT_FALSE;
 static char s_sos_name[SOS_NAME_LEN] = "未配置";
 static char s_sos_phone[SOS_PHONE_LEN] = "未配置";
 static rt_thread_t s_profile_thread = RT_NULL;
+static rt_tick_t s_last_event_report_tick = 0;
+
+typedef struct
+{
+    sos_trigger_t trigger;
+    char name[SOS_NAME_LEN];
+    char phone[SOS_PHONE_LEN];
+} sos_event_report_t;
 
 static const char *sos_trigger_to_string(sos_trigger_t trigger)
 {
@@ -185,6 +197,164 @@ static void sos_play_alert_sound(void)
         }
         rt_thread_mdelay(120);
     }
+}
+
+static rt_bool_t sos_event_report_ready(void)
+{
+    rt_tick_t now = rt_tick_get();
+    rt_tick_t cooldown = rt_tick_from_millisecond(SOS_EVENT_REPORT_COOLDOWN_MS);
+
+    if ((s_last_event_report_tick != 0) && ((now - s_last_event_report_tick) < cooldown))
+    {
+        return RT_FALSE;
+    }
+
+    s_last_event_report_tick = now;
+    return RT_TRUE;
+}
+
+static char *sos_build_event_payload(const sos_event_report_t *report)
+{
+    cJSON *root;
+    cJSON *raw;
+    char *payload;
+    const char *device_code = device_status_reporter_get_device_code();
+
+    root = cJSON_CreateObject();
+    if (root == RT_NULL)
+    {
+        return RT_NULL;
+    }
+
+    cJSON_AddStringToObject(root, "deviceCode", device_code);
+    cJSON_AddStringToObject(root, "eventType", "sos");
+    cJSON_AddStringToObject(root, "level", "critical");
+    cJSON_AddNumberToObject(root, "confidence", 100);
+    cJSON_AddStringToObject(root, "triggerSource", sos_trigger_to_string(report->trigger));
+    cJSON_AddStringToObject(root, "message", "SOS emergency requested");
+
+    raw = cJSON_CreateObject();
+    if (raw != RT_NULL)
+    {
+        cJSON_AddStringToObject(raw, "displayName", report->name);
+        cJSON_AddStringToObject(raw, "emergencyPhone", report->phone);
+        cJSON_AddItemToObject(root, "rawData", raw);
+    }
+
+    payload = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    return payload;
+}
+
+static int sos_report_event_now(const sos_event_report_t *report)
+{
+    struct webclient_session *session;
+    char url[SOS_EVENT_URL_LEN];
+    char *payload;
+    int status;
+    int ret;
+
+    if (report == RT_NULL)
+    {
+        return -RT_EINVAL;
+    }
+
+    ret = device_status_reporter_build_event_url(url, sizeof(url));
+    if (ret != RT_EOK)
+    {
+        LOG_W("event url unavailable (%d)", ret);
+        return ret;
+    }
+
+    payload = sos_build_event_payload(report);
+    if (payload == RT_NULL)
+    {
+        return -RT_ENOMEM;
+    }
+
+    session = webclient_session_create(1024);
+    if (session == RT_NULL)
+    {
+        cJSON_free(payload);
+        return -RT_ENOMEM;
+    }
+
+    webclient_set_timeout(session, 5000);
+    webclient_header_fields_add(session, "Content-Type: application/json\r\n");
+    webclient_header_fields_add(session, "Content-Length: %d\r\n", rt_strlen(payload));
+
+    status = webclient_post(session, url, payload, rt_strlen(payload));
+    if (status == 200)
+    {
+        LOG_I("sos event reported");
+    }
+    else
+    {
+        LOG_W("sos event report failed, http=%d", status);
+    }
+
+    webclient_close(session);
+    cJSON_free(payload);
+    return (status == 200) ? RT_EOK : -RT_ERROR;
+}
+
+static void sos_event_report_thread(void *parameter)
+{
+    sos_event_report_t *report = (sos_event_report_t *)parameter;
+
+    if (report == RT_NULL)
+    {
+        return;
+    }
+
+    if (wifi_manager_is_connected() || rt_wlan_is_connected())
+    {
+        (void)sos_report_event_now(report);
+    }
+    else
+    {
+        LOG_W("skip sos event report: wifi disconnected");
+    }
+
+    rt_free(report);
+}
+
+static void sos_report_event_async(sos_trigger_t trigger, const char *name, const char *phone)
+{
+    sos_event_report_t *report;
+    rt_thread_t thread;
+
+    if (!sos_event_report_ready())
+    {
+        LOG_W("skip sos event report: cooldown");
+        return;
+    }
+
+    report = (sos_event_report_t *)rt_calloc(1, sizeof(sos_event_report_t));
+    if (report == RT_NULL)
+    {
+        LOG_W("alloc sos event report failed");
+        return;
+    }
+
+    report->trigger = trigger;
+    rt_snprintf(report->name, sizeof(report->name), "%s", (name != RT_NULL) ? name : "未配置");
+    rt_snprintf(report->phone, sizeof(report->phone), "%s", (phone != RT_NULL) ? phone : "未配置");
+
+    thread = rt_thread_create("sos_evt",
+                              sos_event_report_thread,
+                              report,
+                              SOS_EVENT_THREAD_STACK,
+                              SOS_EVENT_THREAD_PRIO,
+                              10);
+    if (thread == RT_NULL)
+    {
+        LOG_W("create sos event thread failed");
+        rt_free(report);
+        return;
+    }
+
+    rt_thread_startup(thread);
 }
 
 static int sos_parse_profile_response(const char *response)
@@ -349,6 +519,7 @@ int sos_service_trigger(sos_trigger_t trigger)
     sos_stop_audio_interaction();
     sos_stop_camera_preview();
     xiaozhi_ui_show_sos(name, phone);
+    sos_report_event_async(trigger, name, phone);
     sos_play_alert_sound();
 
     return RT_EOK;
@@ -367,6 +538,7 @@ int sos_service_cancel(void)
     }
 
     LOG_I("SOS canceled");
+    xiaozhi_ui_clear_info();
     xiaozhi_ui_chat_status((char *)"   就绪");
     xiaozhi_ui_chat_output((char *)"就绪");
     return RT_EOK;

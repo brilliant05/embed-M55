@@ -13,9 +13,12 @@
 #include "webnet/wifi_manager.h"
 
 #include <cJSON.h>
+#include <fcntl.h>
 #include <lwip/ip_addr.h>
 #include <netdev.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <webclient.h>
 #include <wlan_mgnt.h>
 
@@ -36,12 +39,112 @@
 #define DEVICE_STATUS_REPORT_THREAD_PRIO 23
 #define DEVICE_STATUS_REPORT_URL_LEN 192
 #define DEVICE_STATUS_REPORT_CODE_LEN 64
+#define DEVICE_STATUS_CONFIG_FILE "/flash/device_status_config.json"
+#define DEVICE_STATUS_CONFIG_BUF_LEN 384
 
 extern xiaozhi_app_t g_app;
 
 static char s_report_url[DEVICE_STATUS_REPORT_URL_LEN] = DEVICE_STATUS_REPORT_URL;
 static char s_device_code[DEVICE_STATUS_REPORT_CODE_LEN];
 static rt_thread_t s_report_thread = RT_NULL;
+
+static rt_err_t device_status_config_save(void)
+{
+    cJSON *root;
+    char *json;
+    int fd;
+    int len;
+    rt_err_t ret = -RT_ERROR;
+
+    root = cJSON_CreateObject();
+    if (root == RT_NULL)
+    {
+        return -RT_ENOMEM;
+    }
+
+    cJSON_AddStringToObject(root, "reportUrl", s_report_url);
+    cJSON_AddStringToObject(root, "deviceCode", s_device_code);
+
+    json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (json == RT_NULL)
+    {
+        return -RT_ENOMEM;
+    }
+
+    fd = open(DEVICE_STATUS_CONFIG_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+    {
+        LOG_W("open config file failed: %s", DEVICE_STATUS_CONFIG_FILE);
+        cJSON_free(json);
+        return -RT_ERROR;
+    }
+
+    len = rt_strlen(json);
+    if (write(fd, json, len) == len)
+    {
+        ret = RT_EOK;
+        LOG_I("config saved: %s", DEVICE_STATUS_CONFIG_FILE);
+    }
+    else
+    {
+        LOG_W("write config file failed");
+    }
+
+    close(fd);
+    cJSON_free(json);
+    return ret;
+}
+
+static rt_err_t device_status_config_load(void)
+{
+    char buffer[DEVICE_STATUS_CONFIG_BUF_LEN];
+    cJSON *root;
+    cJSON *url;
+    cJSON *code;
+    int fd;
+    int len;
+
+    fd = open(DEVICE_STATUS_CONFIG_FILE, O_RDONLY);
+    if (fd < 0)
+    {
+        return -RT_ENOSYS;
+    }
+
+    len = read(fd, buffer, sizeof(buffer) - 1);
+    close(fd);
+    if (len <= 0)
+    {
+        return -RT_ERROR;
+    }
+    buffer[len] = '\0';
+
+    root = cJSON_Parse(buffer);
+    if (root == RT_NULL)
+    {
+        return -RT_ERROR;
+    }
+
+    url = cJSON_GetObjectItem(root, "reportUrl");
+    if ((url != RT_NULL) && cJSON_IsString(url) && (url->valuestring != RT_NULL))
+    {
+        rt_strncpy(s_report_url, url->valuestring, sizeof(s_report_url) - 1);
+        s_report_url[sizeof(s_report_url) - 1] = '\0';
+    }
+
+    code = cJSON_GetObjectItem(root, "deviceCode");
+    if ((code != RT_NULL) && cJSON_IsString(code) && (code->valuestring != RT_NULL))
+    {
+        rt_strncpy(s_device_code, code->valuestring, sizeof(s_device_code) - 1);
+        s_device_code[sizeof(s_device_code) - 1] = '\0';
+    }
+
+    cJSON_Delete(root);
+    LOG_I("config loaded: url=%s code=%s",
+          s_report_url[0] ? s_report_url : "-",
+          s_device_code[0] ? s_device_code : "-");
+    return RT_EOK;
+}
 
 static const char *device_state_to_string(enum DeviceState state)
 {
@@ -239,6 +342,7 @@ void device_status_reporter_set_url(const char *url)
     rt_strncpy(s_report_url, url, sizeof(s_report_url) - 1);
     s_report_url[sizeof(s_report_url) - 1] = '\0';
     LOG_I("report url: %s", s_report_url);
+    (void)device_status_config_save();
 }
 
 void device_status_reporter_set_device_code(const char *device_code)
@@ -251,6 +355,7 @@ void device_status_reporter_set_device_code(const char *device_code)
     rt_strncpy(s_device_code, device_code, sizeof(s_device_code) - 1);
     s_device_code[sizeof(s_device_code) - 1] = '\0';
     LOG_I("device code: %s", s_device_code);
+    (void)device_status_config_save();
 }
 
 const char *device_status_reporter_get_device_code(void)
@@ -297,6 +402,42 @@ int device_status_reporter_build_profile_url(char *buffer, rt_size_t buffer_len)
     return RT_EOK;
 }
 
+int device_status_reporter_build_event_url(char *buffer, rt_size_t buffer_len)
+{
+    const char *marker;
+    rt_size_t prefix_len;
+    int written;
+
+    if ((buffer == RT_NULL) || (buffer_len == 0))
+    {
+        return -RT_EINVAL;
+    }
+
+    buffer[0] = '\0';
+    if (s_report_url[0] == '\0')
+    {
+        return -RT_EEMPTY;
+    }
+
+    marker = rt_strstr(s_report_url, "/status/report");
+    if (marker == RT_NULL)
+    {
+        return -RT_ERROR;
+    }
+
+    prefix_len = (rt_size_t)(marker - s_report_url);
+    written = rt_snprintf(buffer, buffer_len, "%.*s/event/report",
+                          (int)prefix_len,
+                          s_report_url);
+    if ((written < 0) || ((rt_size_t)written >= buffer_len))
+    {
+        buffer[0] = '\0';
+        return -RT_ENOMEM;
+    }
+
+    return RT_EOK;
+}
+
 static void device_status_report_thread(void *parameter)
 {
     (void)parameter;
@@ -318,6 +459,8 @@ int device_status_reporter_init(void)
     {
         return RT_EOK;
     }
+
+    (void)device_status_config_load();
 
     s_report_thread = rt_thread_create("dev_stat",
                                        device_status_report_thread,
