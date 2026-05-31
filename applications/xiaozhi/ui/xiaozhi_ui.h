@@ -113,6 +113,13 @@ void xiaozhi_ui_set_camera_preview(rt_bool_t preview_on);
  */
 rt_err_t xiaozhi_ui_set_camera_preview_sync(rt_bool_t preview_on, rt_int32_t timeout);
 
+/**
+ * @brief Show local SOS help card.
+ * @param name Care target name or fallback text
+ * @param phone Emergency contact phone or fallback text
+ */
+void xiaozhi_ui_show_sos(const char *name, const char *phone);
+
 /* Legacy API Compatibility - Keep for backward compatibility */
 
 /**

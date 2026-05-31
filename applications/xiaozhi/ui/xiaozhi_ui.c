@@ -25,7 +25,7 @@
 #define AP_INFO_DEFAULT_TEXT "SSID: RT-Thread-AP 密码: 123456789 IP:192.168.169.1"
 
 #define EMOJI_NUM           18
-#define UI_MSG_DATA_SIZE    128
+#define UI_MSG_DATA_SIZE    192
 #define UI_MSG_POOL_SIZE    10
 #define UI_THREAD_STACK     (1024 * 10)
 #define UI_THREAD_PRIORITY  25
@@ -61,7 +61,8 @@ typedef enum
     UI_CMD_SHOW_CONNECTING,
     UI_CMD_UPDATE_BATTERY,
     UI_CMD_UPDATE_CHARGE_STATUS,
-    UI_CMD_SET_CAMERA_PREVIEW
+    UI_CMD_SET_CAMERA_PREVIEW,
+    UI_CMD_SHOW_SOS
     /* UI_CMD_UPDATE_BLE_STATUS - Bluetooth not used */
 } ui_cmd_t;
 
@@ -495,6 +496,46 @@ done:
     }
 }
 
+static void ui_apply_sos(const char *data)
+{
+    char buffer[UI_MSG_DATA_SIZE];
+    char *phone;
+    const char *name;
+
+    rt_strncpy(buffer, data != RT_NULL ? data : "", sizeof(buffer) - 1);
+    buffer[sizeof(buffer) - 1] = '\0';
+
+    name = buffer[0] ? buffer : "未配置";
+    phone = rt_strstr(buffer, "\n");
+    if (phone != RT_NULL)
+    {
+        *phone = '\0';
+        phone++;
+    }
+    else
+    {
+        phone = (char *)"未配置";
+    }
+
+    ui_apply_camera_preview(RT_FALSE);
+
+    if (s_label_status)
+    {
+        lv_label_set_text(s_label_status, "SOS 求助");
+    }
+    if (s_label_output)
+    {
+        lv_label_set_text(s_label_output, "我需要帮助");
+    }
+    if (s_label_info)
+    {
+        lv_label_set_text_fmt(s_label_info, "姓名:%s\n紧急电话:%s", name, phone);
+    }
+#ifdef LX_LITEGFX_VGLITE_ENABLE
+    ui_show_emoji(11);
+#endif
+}
+
 /**
  * @brief Process UI message
  * @param msg Message to process
@@ -585,6 +626,10 @@ static void ui_process_message(const ui_msg_t *msg)
 
     case UI_CMD_SET_CAMERA_PREVIEW:
         ui_apply_camera_preview(msg->data[0] == '1');
+        break;
+
+    case UI_CMD_SHOW_SOS:
+        ui_apply_sos(msg->data);
         break;
 
     /* UI_CMD_UPDATE_BLE_STATUS - Bluetooth not used */
@@ -811,6 +856,15 @@ rt_err_t xiaozhi_ui_set_camera_preview_sync(rt_bool_t preview_on, rt_int32_t tim
     return ret;
 }
 
+void xiaozhi_ui_show_sos(const char *name, const char *phone)
+{
+    char data[UI_MSG_DATA_SIZE];
+
+    rt_snprintf(data, sizeof(data), "%s\n%s",
+                (name != RT_NULL && name[0] != '\0') ? name : "未配置",
+                (phone != RT_NULL && phone[0] != '\0') ? phone : "未配置");
+    ui_send_message(UI_CMD_SHOW_SOS, data, "未配置\n未配置");
+}
 
 /*****************************************************************************
  * Legacy API Compatibility

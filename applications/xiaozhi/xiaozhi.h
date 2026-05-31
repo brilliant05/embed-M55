@@ -40,6 +40,7 @@ extern "C" {
 #define BUTTON_EVENT_PRESSED    (1 << 3)
 #define BUTTON_EVENT_RELEASED   (1 << 4)
 #define TIMEOUT_EVENT           (1 << 5)
+#define BUTTON_EVENT_LONG_PRESS (1 << 6)
 
 #define MIC_EVENT_OPEN          (1 << 0)
 #define MIC_EVENT_CLOSE         (1 << 1)
@@ -48,6 +49,7 @@ extern "C" {
 #define THREAD_STACK_SIZE       (1024 * 4)
 #define THREAD_PRIORITY         16
 #define BUTTON_DEBOUNCE_MS      20
+#define BUTTON_LONG_PRESS_MS    2000
 
 #define HELLO_MESSAGE  "{ " \
     "\"type\":\"hello\"," \

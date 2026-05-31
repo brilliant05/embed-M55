@@ -10,6 +10,7 @@
  */
 
 #include "xiaozhi.h"
+#include "sos_service.h"
 #include "wake_word/xiaozhi_wakeword.h"
 #include <lwip/apps/websocket_client.h>
 #include <cJSON.h>
@@ -54,6 +55,10 @@ xiaozhi_app_t g_app =
         .tts_stop_workqueue = RT_NULL,
         .pending_listen_start = RT_FALSE,
         .pending_play_wake_sound = RT_FALSE};
+
+static rt_timer_t s_button_long_timer = RT_NULL;
+static rt_bool_t s_button_pressed = RT_FALSE;
+static rt_bool_t s_button_long_handled = RT_FALSE;
 
 #include "ui/xiaozhi_ui.h"
 #include "iot/iot_c_api.h"
@@ -358,6 +363,75 @@ char *get_client_id(void)
     return g_app.client_id_string;
 }
 
+static void xz_button_long_press_timeout(void *parameter)
+{
+    (void)parameter;
+
+    if (g_app.button_event != RT_NULL)
+    {
+        rt_event_send(g_app.button_event, BUTTON_EVENT_LONG_PRESS);
+    }
+}
+
+static void xz_handle_button_short_press(void)
+{
+    if (!g_app.ws.is_connected)
+    {
+        g_app.pending_listen_start = RT_TRUE;
+        g_app.pending_play_wake_sound = RT_TRUE;
+
+        if (g_app.websocket_reconnect_flag == 1)
+        {
+            LOG_D("Reconnection already in progress, ignoring button press\n");
+            xiaozhi_ui_chat_status("   连接中");
+            xiaozhi_ui_chat_output("仍在连接中...");
+            return;
+        }
+
+        LOG_D("Device not connected, initiating wake up...\n");
+        xiaozhi_ui_chat_status("   连接中");
+        xiaozhi_ui_chat_output("正在连接小智...");
+        reconnect_websocket();
+        return;
+    }
+
+    if (g_app.state == kDeviceStateSpeaking)
+    {
+        LOG_D("Speaking aborted by user\n");
+        xz_speaker(0);
+    }
+
+    if (g_app.state != kDeviceStateListening)
+    {
+        LOG_D("Starting listening mode - short button press\n");
+
+        g_app.pending_listen_start = RT_FALSE;
+        g_app.pending_play_wake_sound = RT_FALSE;
+
+        xz_play_wake_sound();
+
+        xiaozhi_ui_chat_status("   聆听中");
+        xiaozhi_ui_chat_output("聆听中...");
+#ifdef LX_LITEGFX_VGLITE_ENABLE
+        extern void qday_show_emoji_by_rtt_info(int index);
+        qday_show_emoji_by_rtt_info(100);
+#endif
+        if (xz_wakeword_is_enabled())
+        {
+            LOG_D("Temporarily pausing wake word detection for button recording");
+            xz_wakeword_stop();
+        }
+
+        xz_mic(1);
+        ws_send_listen_start(&g_app.ws.clnt, g_app.ws.session_id,
+                             kListeningModeAutoStop);
+    }
+    else
+    {
+        LOG_D("Already in listening mode\n");
+    }
+}
+
 void xz_button_callback(void *arg)
 {
     if (CYBSP_BTN_PRESSED == Cy_GPIO_Read(CYBSP_USER_BTN_PORT, CYBSP_USER_BTN_PIN))
@@ -378,7 +452,7 @@ void xz_event_thread_entry(void *param)
     while (1)
     {
         rt_event_recv(g_app.button_event,
-                      BUTTON_EVENT_PRESSED | BUTTON_EVENT_RELEASED | TIMEOUT_EVENT,
+                      BUTTON_EVENT_PRESSED | BUTTON_EVENT_RELEASED | BUTTON_EVENT_LONG_PRESS | TIMEOUT_EVENT,
                       RT_EVENT_FLAG_OR | RT_EVENT_FLAG_CLEAR,
                       RT_WAITING_FOREVER, &evt);
 
@@ -387,76 +461,42 @@ void xz_event_thread_entry(void *param)
 
         if (evt & BUTTON_EVENT_PRESSED)
         {
-            if (!g_app.ws.is_connected)
+            s_button_pressed = RT_TRUE;
+            s_button_long_handled = RT_FALSE;
+            if (s_button_long_timer != RT_NULL)
             {
-                g_app.pending_listen_start = RT_TRUE;
-                g_app.pending_play_wake_sound = RT_TRUE;
-
-                /* Check if reconnecting */
-                if (g_app.websocket_reconnect_flag == 1)
-                {
-                    LOG_D("Reconnection already in progress, ignoring button press\n");
-                    xiaozhi_ui_chat_status("   连接中");
-                    xiaozhi_ui_chat_output("仍在连接中...");
-                    continue;
-                }
-
-                LOG_D("Device not connected, initiating wake up...\n");
-                xiaozhi_ui_chat_status("   连接中");
-                xiaozhi_ui_chat_output("正在连接小智...");
-                reconnect_websocket();
-            }
-            else
-            {
-                /* WebSocket connected, can handle requests */
-                /* If unknown state but connected, treat as idle */
-                if (g_app.state == kDeviceStateSpeaking)
-                {
-                    LOG_D("Speaking aborted by user\n");
-                    xz_speaker(0);
-                }
-
-                /* Press-to-talk: check if already listening */
-                if (g_app.state != kDeviceStateListening)
-                {
-                    LOG_D("Starting listening mode - press once to talk\n");
-
-                    g_app.pending_listen_start = RT_FALSE;
-                    g_app.pending_play_wake_sound = RT_FALSE;
-
-                    /* Play wake sound for button wake-up */
-                    xz_play_wake_sound();
-
-                    xiaozhi_ui_chat_status("   聆听中");
-                    xiaozhi_ui_chat_output("聆听中...");
-#ifdef LX_LITEGFX_VGLITE_ENABLE
-                    extern void qday_show_emoji_by_rtt_info(int index);
-                    qday_show_emoji_by_rtt_info(100);
-#endif
-                    /* Pause wake word detection during button-activated recording */
-                    if (xz_wakeword_is_enabled())
-                    {
-                        LOG_D("Temporarily pausing wake word detection for button recording");
-                        xz_wakeword_stop();
-                    }
-
-                    /* Use auto-stop mode, let system detect speech end */
-                    xz_mic(1);
-                    ws_send_listen_start(&g_app.ws.clnt, g_app.ws.session_id,
-                                         kListeningModeAutoStop);
-                }
-                else
-                {
-                    LOG_D("Already in listening mode\n");
-                }
+                rt_timer_stop(s_button_long_timer);
+                rt_timer_start(s_button_long_timer);
             }
         }
-        else if (evt & BUTTON_EVENT_RELEASED)
+
+        if (evt & BUTTON_EVENT_LONG_PRESS)
         {
-            /* Press-to-talk: no need to stop on release, auto-handle */
-            LOG_D("Button released - letting system auto-detect speech end\n");
+            if (s_button_pressed && !s_button_long_handled)
+            {
+                s_button_long_handled = RT_TRUE;
+                g_app.pending_listen_start = RT_FALSE;
+                g_app.pending_play_wake_sound = RT_FALSE;
+                (void)sos_service_trigger(SOS_TRIGGER_BUTTON_LONG_PRESS);
+            }
         }
-        else if (evt & TIMEOUT_EVENT)
+
+        if (evt & BUTTON_EVENT_RELEASED)
+        {
+            if (s_button_long_timer != RT_NULL)
+            {
+                rt_timer_stop(s_button_long_timer);
+            }
+
+            if (s_button_pressed && !s_button_long_handled)
+            {
+                xz_handle_button_short_press();
+            }
+
+            s_button_pressed = RT_FALSE;
+        }
+
+        if (evt & TIMEOUT_EVENT)
         {
             /* Handle TTS sentence end timeout for multi-turn conversation */
             LOG_I("Processing TTS sentence end timeout event");
@@ -496,6 +536,13 @@ void xz_button_init(void)
     rt_pin_write(BUTTON_PIN, PIN_HIGH);
     g_app.button_event = rt_event_create("btn_evt", RT_IPC_FLAG_FIFO);
     RT_ASSERT(g_app.button_event != RT_NULL);
+
+    s_button_long_timer = rt_timer_create("btn_long",
+                                          xz_button_long_press_timeout,
+                                          RT_NULL,
+                                          rt_tick_from_millisecond(BUTTON_LONG_PRESS_MS),
+                                          RT_TIMER_FLAG_ONE_SHOT);
+    RT_ASSERT(s_button_long_timer != RT_NULL);
 
     rt_pin_attach_irq(BUTTON_PIN, PIN_IRQ_MODE_RISING_FALLING,
                       xz_button_callback, NULL);
@@ -907,6 +954,10 @@ void xz_ws_audio_init(void)
         xz_button_init();
         xz_event_init();
         xz_sound_init();
+        if (sos_service_init() != RT_EOK)
+        {
+            LOG_W("sos_service_init failed");
+        }
 
         /* Wake word detection will be initialized after WebSocket connection */
         LOG_I("Audio system initialized successfully");
@@ -1397,8 +1448,12 @@ void Message_handle(const uint8_t *data, uint16_t len)
             const char *stt_text = text_item->valuestring;
 
             LOG_I("stt:%s", stt_text);
+            if (sos_service_handle_voice_text(stt_text))
+            {
+                LOG_I("sos: handled voice command locally");
+            }
 #ifdef BSP_USING_DEEPCRAFT_AI
-            if (vision_service_handle_voice_text(stt_text))
+            else if (vision_service_handle_voice_text(stt_text))
             {
                 LOG_I("vision: handled voice command locally");
             }

@@ -253,6 +253,50 @@ void device_status_reporter_set_device_code(const char *device_code)
     LOG_I("device code: %s", s_device_code);
 }
 
+const char *device_status_reporter_get_device_code(void)
+{
+    return device_status_get_code();
+}
+
+int device_status_reporter_build_profile_url(char *buffer, rt_size_t buffer_len)
+{
+    const char *marker;
+    const char *device_code;
+    rt_size_t prefix_len;
+    int written;
+
+    if ((buffer == RT_NULL) || (buffer_len == 0))
+    {
+        return -RT_EINVAL;
+    }
+
+    buffer[0] = '\0';
+    if (s_report_url[0] == '\0')
+    {
+        return -RT_EEMPTY;
+    }
+
+    marker = rt_strstr(s_report_url, "/status/report");
+    if (marker == RT_NULL)
+    {
+        return -RT_ERROR;
+    }
+
+    device_code = device_status_get_code();
+    prefix_len = (rt_size_t)(marker - s_report_url);
+    written = rt_snprintf(buffer, buffer_len, "%.*s/profile?deviceCode=%s",
+                          (int)prefix_len,
+                          s_report_url,
+                          device_code);
+    if ((written < 0) || ((rt_size_t)written >= buffer_len))
+    {
+        buffer[0] = '\0';
+        return -RT_ENOMEM;
+    }
+
+    return RT_EOK;
+}
+
 static void device_status_report_thread(void *parameter)
 {
     (void)parameter;

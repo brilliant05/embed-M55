@@ -21,6 +21,8 @@ int device_status_reporter_init(void);
 int device_status_report_now(void);
 void device_status_reporter_set_url(const char *url);
 void device_status_reporter_set_device_code(const char *device_code);
+const char *device_status_reporter_get_device_code(void);
+int device_status_reporter_build_profile_url(char *buffer, rt_size_t buffer_len);
 
 #ifdef __cplusplus
 }
