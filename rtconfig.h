@@ -537,6 +537,7 @@
 /* On-chip Peripheral Drivers */
 
 #define BSP_USING_GPIO
+#define BSP_USING_IPC
 #define BSP_USING_ADC
 #define BSP_USING_ADC1
 #define BSP_USING_I2C

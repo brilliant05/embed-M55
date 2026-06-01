@@ -67,6 +67,31 @@ static rt_bool_t s_button_long_handled = RT_FALSE;
 #include "vision_service.h"
 #endif
 
+#ifdef BSP_USING_IPC
+extern int xz_m33_wake_ipc_resume(void);
+#endif
+
+static void xz_m33_wake_resume_listening(const char *reason)
+{
+#ifdef BSP_USING_IPC
+    int ret = xz_m33_wake_ipc_resume();
+    if (ret == RT_EOK)
+    {
+        LOG_D("M33 wake listener resumed: %s", reason);
+    }
+    else if (ret > 0)
+    {
+        LOG_D("M33 wake resume not needed: %s", reason);
+    }
+    else
+    {
+        LOG_W("M33 wake resume failed (%d): %s", ret, reason);
+    }
+#else
+    (void)reason;
+#endif
+}
+
 /* Wake word detection callback - optimized for quick response */
 void xz_wakeword_detected_callback(const char *wake_word, float confidence)
 {
@@ -120,8 +145,11 @@ void xz_wakeword_detected_callback(const char *wake_word, float confidence)
         if (!g_app.ws.is_connected)
         {
             LOG_E("Failed to connect after wake word detection");
+            g_app.pending_listen_start = RT_FALSE;
+            g_app.pending_play_wake_sound = RT_FALSE;
             xiaozhi_ui_chat_status("   连接失败");
             xiaozhi_ui_chat_output("请稍后再试");
+            xz_m33_wake_resume_listening("wake connect failed");
             return;
         }
     }
@@ -173,6 +201,7 @@ void xz_wakeword_detected_callback(const char *wake_word, float confidence)
         {
             xz_wakeword_start();
         }
+        xz_m33_wake_resume_listening("listen start failed after wake");
     }
 }
 
@@ -213,6 +242,7 @@ static void tts_stop_restart_listening(struct rt_work *work, void *work_data)
         xz_mic(0);
         xiaozhi_ui_chat_status("   就绪");
         xiaozhi_ui_chat_output("就绪");
+        xz_m33_wake_resume_listening("tts delayed listen restart failed");
     }
 }
 
@@ -271,6 +301,7 @@ static void ensure_state_consistency(void)
                 LOG_D("Restarting wake word detection after connection loss during listening");
                 xz_wakeword_start();
             }
+            xz_m33_wake_resume_listening("connection lost during listening");
         }
     }
 
@@ -290,6 +321,7 @@ static void ensure_state_consistency(void)
             LOG_D("Starting wake word detection for sleep mode");
             xz_wakeword_start();
         }
+        xz_m33_wake_resume_listening("connection lost during speaking");
     }
 
     /* Optimize: if connected but state unknown, set to idle */
@@ -306,6 +338,7 @@ static void ensure_state_consistency(void)
             LOG_D("Starting wake word detection when entering idle state");
             xz_wakeword_start();
         }
+        xz_m33_wake_resume_listening("idle after websocket ready");
     }
 }
 
@@ -643,6 +676,7 @@ void ws_send_listen_stop(void *ws, char *session_id)
                         LOG_D("Restarting wake word detection after listen stop");
                         xz_wakeword_start();
                     }
+                    xz_m33_wake_resume_listening("listen stop");
                 }
                 else
                 {
@@ -665,6 +699,7 @@ void ws_send_listen_stop(void *ws, char *session_id)
         LOG_D("WebSocket not connected, cannot send listen stop\n");
         /* Even if disconnected, ensure correct state */
         g_app.state = kDeviceStateIdle;
+        xz_m33_wake_resume_listening("listen stop while disconnected");
     }
 }
 
@@ -798,6 +833,7 @@ err_t my_wsapp_fn(int code, char *buf, size_t len)
             LOG_I("Starting wake word detection after disconnection");
             xz_wakeword_start();
         }
+        xz_m33_wake_resume_listening("websocket disconnected");
 
         /* Release write lock */
         if (g_app.ws.ws_write_mutex)
@@ -1242,6 +1278,7 @@ void Message_handle(const uint8_t *data, uint16_t len)
                 {
                     xz_wakeword_start();
                 }
+                xz_m33_wake_resume_listening("listen start failed after hello");
             }
         }
     }
@@ -1263,6 +1300,7 @@ void Message_handle(const uint8_t *data, uint16_t len)
             LOG_I("Starting wake word detection for sleep mode");
             xz_wakeword_start();
         }
+        xz_m33_wake_resume_listening("session goodbye");
     }
     else if (strcmp(type, "tts") == 0)
     {
@@ -1358,6 +1396,7 @@ void Message_handle(const uint8_t *data, uint16_t len)
                         xz_mic(0);
                         xiaozhi_ui_chat_status("   就绪");
                         xiaozhi_ui_chat_output("就绪");
+                        xz_m33_wake_resume_listening("tts stop listen restart failed");
                     }
                 }
             }
@@ -1376,6 +1415,7 @@ void Message_handle(const uint8_t *data, uint16_t len)
                         LOG_E("Failed to re-enable wake word detection after conversation");
                     }
                 }
+                xz_m33_wake_resume_listening("single-turn conversation ended");
             }
         }
         else if (strcmp(state, "sentence_start") == 0)
