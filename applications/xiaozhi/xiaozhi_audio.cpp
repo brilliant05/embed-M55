@@ -40,6 +40,9 @@ extern "C"
 #define DBG_LVL DBG_INFO
 #include <rtdbg.h>
 
+#define XZ_MIC_RINGBUF_FRAMES       8
+#define XZ_AUDIO_LOG_INTERVAL_MS    1000
+
 /* Global Variables */
 static xz_audio_t xz_audio;
 static rt_event_t mic_event = RT_NULL;
@@ -55,6 +58,8 @@ static volatile rt_uint32_t s_binary_busy = 0;
 static volatile rt_uint32_t s_mic_peak = 0;
 static volatile rt_uint32_t s_mic_avg_abs = 0;
 static rt_tick_t s_last_no_data_tick = 0;
+static rt_tick_t s_last_overflow_log_tick = 0;
+static rt_tick_t s_last_speaker_busy_log_tick = 0;
 
 void mic_thread_entry(void *param);
 void xz_opus_thread_entry(void *p);
@@ -179,6 +184,11 @@ void xz_mic_open(xz_audio_t *thiz)
     {
         if (rt_device_open(thiz->rt_mic_dev, RT_DEVICE_OFLAG_RDONLY) == RT_EOK)
         {
+            if (thiz->rb_opus_encode_input != RT_NULL)
+            {
+                rt_ringbuffer_reset(thiz->rb_opus_encode_input);
+            }
+            s_last_overflow_log_tick = 0;
             s_mic_read_packets = 0;
             s_mic_read_bytes = 0;
             s_mic_read_empty = 0;
@@ -288,7 +298,7 @@ void mic_thread_entry(void *param)
     rt_uint32_t evt = 0;
     rt_int16_t buffer[512] = {0};
     rt_int16_t mono_buffer[256] = {0};
-    int length = 0, total_length = 0;
+    int length = 0;
 
     while (1)
     {
@@ -319,7 +329,6 @@ void mic_thread_entry(void *param)
                         continue;
                     }
 
-                    total_length += mono_length;
                     xz_audio_update_signal_stats(mono_buffer, mono_length);
                     s_mic_read_packets++;
                     s_mic_read_bytes += (rt_uint32_t)mono_length;
@@ -327,9 +336,24 @@ void mic_thread_entry(void *param)
                                                 (uint8_t *)mono_buffer, mono_length);
                     if (put_len < (rt_size_t)mono_length)
                     {
+                        rt_tick_t now = rt_tick_get();
+
                         s_mic_ring_overflow++;
-                        LOG_W("Audio: mic ringbuffer overflow, put=%u len=%d",
-                              (unsigned int)put_len, mono_length);
+                        if ((s_last_overflow_log_tick == 0) ||
+                            (now - s_last_overflow_log_tick) >=
+                            rt_tick_from_millisecond(XZ_AUDIO_LOG_INTERVAL_MS))
+                        {
+                            LOG_W("Audio: mic ringbuffer overflow, put=%u len=%d rb=%u",
+                                  (unsigned int)put_len, mono_length,
+                                  (unsigned int)rt_ringbuffer_data_len(xz_audio.rb_opus_encode_input));
+                            s_last_overflow_log_tick = now;
+                        }
+                        rt_thread_mdelay(5);
+                    }
+
+                    if (rt_ringbuffer_data_len(xz_audio.rb_opus_encode_input) >= XZ_MIC_FRAME_LEN)
+                    {
+                        rt_event_send(xz_audio.event, XZ_EVENT_MIC_RX);
                     }
                 }
                 else
@@ -345,11 +369,6 @@ void mic_thread_entry(void *param)
                         s_last_no_data_tick = now;
                     }
                     rt_thread_mdelay(1);
-                }
-                if (total_length >= XZ_MIC_FRAME_LEN)
-                {
-                    rt_event_send(xz_audio.event, XZ_EVENT_MIC_RX);
-                    total_length = 0;
                 }
             }
         }
@@ -461,7 +480,7 @@ void xz_audio_decoder_encoder_open(uint8_t is_websocket)
                             &thiz->downlink_queue[i].node);
         }
 
-        thiz->rb_opus_encode_input = rt_ringbuffer_create(XZ_MIC_FRAME_LEN * 2);
+        thiz->rb_opus_encode_input = rt_ringbuffer_create(XZ_MIC_FRAME_LEN * XZ_MIC_RINGBUF_FRAMES);
         RT_ASSERT(thiz->rb_opus_encode_input);
 
         thiz->thread = rt_thread_create("opus", xz_opus_thread_entry, NULL,
@@ -503,7 +522,7 @@ void xz_audio_downlink(uint8_t *data, uint32_t size, uint32_t *aes_value, uint8_
     rt_slist_t *idle;
     int try_times = 0;
 
-    if (!thiz->inited)
+    if (!thiz->inited || !thiz->is_tx_enable)
         return;
 
 wait_speaker:
@@ -511,8 +530,16 @@ wait_speaker:
     idle = rt_slist_first(&thiz->downlink_decode_idle);
     if (!idle)
     {
+        rt_tick_t now = rt_tick_get();
+
         rt_exit_critical();
-        LOG_I("speaker busy");
+        if ((s_last_speaker_busy_log_tick == 0) ||
+            (now - s_last_speaker_busy_log_tick) >=
+            rt_tick_from_millisecond(XZ_AUDIO_LOG_INTERVAL_MS))
+        {
+            LOG_D("speaker busy");
+            s_last_speaker_busy_log_tick = now;
+        }
         try_times++;
         if (try_times < 20)
         {
@@ -563,6 +590,37 @@ void xz_audio_diag_note_binary_fail(void)
 void xz_audio_diag_note_binary_busy(void)
 {
     s_binary_busy++;
+}
+
+void xz_audio_wait_downlink_idle(rt_uint32_t timeout_ms)
+{
+    xz_audio_t *thiz = &xz_audio;
+    rt_tick_t deadline = rt_tick_get() + rt_tick_from_millisecond(timeout_ms);
+
+    if (!thiz->inited)
+    {
+        return;
+    }
+
+    while ((rt_int32_t)(deadline - rt_tick_get()) > 0)
+    {
+        rt_slist_t *busy;
+        rt_bool_t has_busy;
+
+        rt_enter_critical();
+        busy = rt_slist_first(&thiz->downlink_decode_busy);
+        has_busy = (busy != RT_NULL) ? RT_TRUE : RT_FALSE;
+        rt_exit_critical();
+
+        if (!has_busy)
+        {
+            return;
+        }
+
+        rt_thread_mdelay(10);
+    }
+
+    LOG_W("downlink still busy after %u ms", timeout_ms);
 }
 
 static void xz_audio_diag(int argc, char **argv)

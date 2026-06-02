@@ -134,6 +134,8 @@ static void xz_m33_wake_resume_listening(const char *reason)
 
 static rt_bool_t xz_start_mic_for_listening(const char *reason)
 {
+    xz_speaker(0);
+    xz_audio_wait_downlink_idle(500);
     xz_m33_wake_pause_listening(reason);
     rt_thread_mdelay(80);
     xz_wait_wake_sound_idle(reason);

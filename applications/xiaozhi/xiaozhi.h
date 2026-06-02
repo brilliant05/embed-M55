@@ -207,6 +207,7 @@ void xz_speaker(int on);
 void xz_audio_decoder_encoder_open(uint8_t is_websocket);
 void xz_audio_decoder_encoder_close(void);
 void xz_audio_downlink(uint8_t *data, uint32_t size, uint32_t *aes_value, uint8_t need_aes);
+void xz_audio_wait_downlink_idle(rt_uint32_t timeout_ms);
 
 /* Multi-turn conversation control functions */
 void xz_enable_multi_turn_conversation(rt_bool_t enable);
