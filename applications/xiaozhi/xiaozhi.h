@@ -28,7 +28,8 @@ extern "C" {
 #define XIAOZHI_WSPATH          "/xiaozhi/v1/"
 #define XIAOZHI_TOKEN           "Bearer 12345678"
 #define MAX_WSOCK_HDR_LEN       4096
-#define XZ_MIC_FRAME_LEN        (320 * 6 * 2)
+#define XZ_MIC_FRAME_LEN        (320 * 6)
+#define XZ_MIC_FRAME_SAMPLES    (XZ_MIC_FRAME_LEN / 2)
 #define XZ_SPK_FRAME_LEN        (480 * 6)
 #define XZ_EVENT_MIC_RX         (1 << 0)
 #define XZ_EVENT_DOWNLINK       (1 << 1)
@@ -176,6 +177,9 @@ rt_bool_t ws_send_listen_start(void *ws, char *session_id, enum ListeningMode mo
 void ws_send_listen_stop(void *ws, char *session_id);
 void ws_send_hello(void *ws);
 void xz_audio_send_using_websocket(uint8_t *data, int len);
+void xz_audio_diag_note_binary_tx(int len);
+void xz_audio_diag_note_binary_fail(void);
+void xz_audio_diag_note_binary_busy(void);
 void send_iot_states(void);
 void send_iot_descriptors(void);
 err_t my_wsapp_fn(int code, char *buf, size_t len);

@@ -8,6 +8,7 @@
  * 2025-12-14     RT-Thread    First version
  */
 #include <rtdevice.h>
+#include <rtconfig.h>
 #include <rtthread.h>
 #include "board.h"
 #include "lwip/api.h"
@@ -36,15 +37,91 @@ extern "C"
 #endif
 
 #define DBG_TAG "xz.audio"
-#define DBG_LVL DBG_WARNING  /* Reduce log level to save memory */
+#define DBG_LVL DBG_INFO
 #include <rtdbg.h>
 
 /* Global Variables */
 static xz_audio_t xz_audio;
 static rt_event_t mic_event = RT_NULL;
+static volatile rt_uint32_t s_mic_read_packets = 0;
+static volatile rt_uint32_t s_mic_read_bytes = 0;
+static volatile rt_uint32_t s_mic_read_empty = 0;
+static volatile rt_uint32_t s_mic_ring_overflow = 0;
+static volatile rt_uint32_t s_opus_packets = 0;
+static volatile rt_uint32_t s_binary_packets = 0;
+static volatile rt_uint32_t s_binary_bytes = 0;
+static volatile rt_uint32_t s_binary_fail = 0;
+static volatile rt_uint32_t s_binary_busy = 0;
+static volatile rt_uint32_t s_mic_peak = 0;
+static volatile rt_uint32_t s_mic_avg_abs = 0;
+static rt_tick_t s_last_no_data_tick = 0;
 
 void mic_thread_entry(void *param);
 void xz_opus_thread_entry(void *p);
+
+static void xz_audio_update_signal_stats(const rt_int16_t *samples, int bytes)
+{
+    int sample_count = bytes / (int)sizeof(rt_int16_t);
+    rt_uint32_t peak = 0;
+    rt_uint32_t sum_abs = 0;
+    int i;
+
+    if (samples == RT_NULL || sample_count <= 0)
+    {
+        return;
+    }
+
+    for (i = 0; i < sample_count; i++)
+    {
+        rt_int32_t sample = samples[i];
+        rt_uint32_t abs_sample = (sample < 0) ? (rt_uint32_t)(-sample) : (rt_uint32_t)sample;
+
+        if (abs_sample > peak)
+        {
+            peak = abs_sample;
+        }
+
+        sum_abs += abs_sample;
+    }
+
+    s_mic_peak = peak;
+    s_mic_avg_abs = sum_abs / (rt_uint32_t)sample_count;
+}
+
+static int xz_audio_extract_mono(const rt_int16_t *input,
+                                 int input_bytes,
+                                 rt_int16_t *output,
+                                 int output_bytes)
+{
+#ifdef ENABLE_STEREO_INPUT_FEED
+    int input_samples = input_bytes / (int)sizeof(rt_int16_t);
+    int mono_samples = input_samples / 2;
+    int max_samples = output_bytes / (int)sizeof(rt_int16_t);
+    int i;
+
+    if (mono_samples > max_samples)
+    {
+        mono_samples = max_samples;
+    }
+
+    for (i = 0; i < mono_samples; i++)
+    {
+        output[i] = input[(i * 2) + 1];
+    }
+
+    return mono_samples * (int)sizeof(rt_int16_t);
+#else
+    int copy_bytes = input_bytes;
+
+    if (copy_bytes > output_bytes)
+    {
+        copy_bytes = output_bytes;
+    }
+
+    rt_memcpy(output, input, copy_bytes);
+    return copy_bytes;
+#endif
+}
 
 /* Audio Initialization */
 void xz_sound_init(void)
@@ -69,6 +146,12 @@ int xz_mic_init(void)
 {
     xz_audio_t *thiz = &xz_audio;
     thiz->rt_mic_dev = rt_device_find(BSP_XIAOZHI_MIC_DEVICE_NAME);
+    if (thiz->rt_mic_dev == RT_NULL)
+    {
+        LOG_E("Audio: microphone device %s not found", BSP_XIAOZHI_MIC_DEVICE_NAME);
+        return -RT_ERROR;
+    }
+
     thiz->is_rx_enable = 0;  /* Initialize as disabled */
 
     struct rt_audio_caps mic_dev_arg;
@@ -96,6 +179,18 @@ void xz_mic_open(xz_audio_t *thiz)
     {
         if (rt_device_open(thiz->rt_mic_dev, RT_DEVICE_OFLAG_RDONLY) == RT_EOK)
         {
+            s_mic_read_packets = 0;
+            s_mic_read_bytes = 0;
+            s_mic_read_empty = 0;
+            s_mic_ring_overflow = 0;
+            s_opus_packets = 0;
+            s_binary_packets = 0;
+            s_binary_bytes = 0;
+            s_binary_fail = 0;
+            s_binary_busy = 0;
+            s_mic_peak = 0;
+            s_mic_avg_abs = 0;
+            s_last_no_data_tick = 0;
             rt_event_send(mic_event, MIC_EVENT_OPEN);
             LOG_I("Audio: Microphone opened successfully");
             thiz->is_rx_enable = 1;
@@ -191,7 +286,8 @@ void xz_speaker(int on)
 void mic_thread_entry(void *param)
 {
     rt_uint32_t evt = 0;
-    uint8_t buffer[1024] = {0};
+    rt_int16_t buffer[512] = {0};
+    rt_int16_t mono_buffer[256] = {0};
     int length = 0, total_length = 0;
 
     while (1)
@@ -209,12 +305,46 @@ void mic_thread_entry(void *param)
                 {
                     break;
                 }
-                length = rt_device_read(xz_audio.rt_mic_dev, 0, buffer, 1024);
+                length = rt_device_read(xz_audio.rt_mic_dev, 0, buffer, sizeof(buffer));
                 if (length > 0)
                 {
+                    rt_size_t put_len;
+                    int mono_length;
 
-                    total_length += length;
-                    rt_ringbuffer_put(xz_audio.rb_opus_encode_input, (uint8_t *)buffer, length);
+                    mono_length = xz_audio_extract_mono(buffer, length,
+                                                        mono_buffer,
+                                                        sizeof(mono_buffer));
+                    if (mono_length <= 0)
+                    {
+                        continue;
+                    }
+
+                    total_length += mono_length;
+                    xz_audio_update_signal_stats(mono_buffer, mono_length);
+                    s_mic_read_packets++;
+                    s_mic_read_bytes += (rt_uint32_t)mono_length;
+                    put_len = rt_ringbuffer_put(xz_audio.rb_opus_encode_input,
+                                                (uint8_t *)mono_buffer, mono_length);
+                    if (put_len < (rt_size_t)mono_length)
+                    {
+                        s_mic_ring_overflow++;
+                        LOG_W("Audio: mic ringbuffer overflow, put=%u len=%d",
+                              (unsigned int)put_len, mono_length);
+                    }
+                }
+                else
+                {
+                    rt_tick_t now = rt_tick_get();
+
+                    s_mic_read_empty++;
+                    if ((s_last_no_data_tick == 0) ||
+                        ((now - s_last_no_data_tick) > RT_TICK_PER_SECOND))
+                    {
+                        LOG_W("Audio: mic read no data, empty=%u enabled=%d",
+                              s_mic_read_empty, xz_audio.is_rx_enable);
+                        s_last_no_data_tick = now;
+                    }
+                    rt_thread_mdelay(1);
                 }
                 if (total_length >= XZ_MIC_FRAME_LEN)
                 {
@@ -232,7 +362,7 @@ void xz_opus_thread_entry(void *p)
     xz_audio_t *thiz = &xz_audio;
     thiz->decoder = opus_decoder_create(24000, 1, &err);
     RT_ASSERT(thiz->decoder);
-    thiz->encoder = opus_encoder_create(16000, 2, OPUS_APPLICATION_VOIP, &err);
+    thiz->encoder = opus_encoder_create(16000, 1, OPUS_APPLICATION_VOIP, &err);
     RT_ASSERT(thiz->encoder);
 
     opus_encoder_ctl(thiz->encoder, OPUS_SET_EXPERT_FRAME_DURATION(OPUS_FRAMESIZE_60_MS));
@@ -260,12 +390,13 @@ void xz_opus_thread_entry(void *p)
         {
             rt_ringbuffer_get(thiz->rb_opus_encode_input, (uint8_t *)&thiz->encode_in[0], XZ_MIC_FRAME_LEN);
             opus_int32 len = opus_encode(thiz->encoder, (const opus_int16 *)thiz->encode_in,
-                                         XZ_MIC_FRAME_LEN / 2, thiz->encode_out, XZ_MIC_FRAME_LEN);
+                                         XZ_MIC_FRAME_SAMPLES, thiz->encode_out, XZ_MIC_FRAME_LEN);
             if (len < 0 || len > XZ_MIC_FRAME_LEN)
             {
                 LOG_E("opus_encode len=%d", len);
                 RT_ASSERT(0);
             }
+            s_opus_packets++;
             xz_audio_send_using_websocket(thiz->encode_out, len);
         }
 
@@ -417,3 +548,34 @@ wait_speaker:
     rt_exit_critical();
     rt_event_send(thiz->event, XZ_EVENT_DOWNLINK);
 }
+
+void xz_audio_diag_note_binary_tx(int len)
+{
+    s_binary_packets++;
+    s_binary_bytes += (rt_uint32_t)len;
+}
+
+void xz_audio_diag_note_binary_fail(void)
+{
+    s_binary_fail++;
+}
+
+void xz_audio_diag_note_binary_busy(void)
+{
+    s_binary_busy++;
+}
+
+static void xz_audio_diag(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+
+    rt_kprintf("pcm_packets=%u pcm_bytes=%u empty=%u rb_overflow=%u peak=%u avg=%u\r\n",
+               s_mic_read_packets, s_mic_read_bytes,
+               s_mic_read_empty, s_mic_ring_overflow,
+               s_mic_peak, s_mic_avg_abs);
+    rt_kprintf("opus_packets=%u binary_packets=%u binary_bytes=%u fail=%u busy=%u enabled=%d\r\n",
+               s_opus_packets, s_binary_packets, s_binary_bytes,
+               s_binary_fail, s_binary_busy, xz_mic_is_enabled());
+}
+MSH_CMD_EXPORT(xz_audio_diag, Show XiaoZhi audio uplink diagnostics);

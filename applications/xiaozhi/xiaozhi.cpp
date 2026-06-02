@@ -72,6 +72,28 @@ extern int xz_m33_wake_ipc_resume(void);
 extern int xz_m33_wake_ipc_pause(void);
 #endif
 
+static void xz_wait_wake_sound_idle(const char *reason)
+{
+    int waited_ms = 0;
+
+    while (wavplayer_state_get() == PLAYER_STATE_PLAYING && waited_ms < 800)
+    {
+        rt_thread_mdelay(20);
+        waited_ms += 20;
+    }
+
+    if (waited_ms > 0)
+    {
+        LOG_D("Wake sound idle wait %d ms: %s", waited_ms, reason);
+    }
+
+    if (wavplayer_state_get() == PLAYER_STATE_PLAYING)
+    {
+        LOG_W("Wake sound still playing, stop before microphone start: %s", reason);
+        (void)wavplayer_stop();
+    }
+}
+
 static void xz_m33_wake_pause_listening(const char *reason)
 {
 #ifdef BSP_USING_IPC
@@ -110,11 +132,21 @@ static void xz_m33_wake_resume_listening(const char *reason)
 #endif
 }
 
-static void xz_start_mic_for_listening(const char *reason)
+static rt_bool_t xz_start_mic_for_listening(const char *reason)
 {
     xz_m33_wake_pause_listening(reason);
     rt_thread_mdelay(80);
+    xz_wait_wake_sound_idle(reason);
     xz_mic(1);
+
+    if (!xz_mic_is_enabled())
+    {
+        LOG_W("Microphone start failed: %s", reason);
+        xz_m33_wake_resume_listening("microphone start failed");
+        return RT_FALSE;
+    }
+
+    return RT_TRUE;
 }
 
 /* Wake word detection callback - optimized for quick response */
@@ -206,7 +238,13 @@ void xz_wakeword_detected_callback(const char *wake_word, float confidence)
     }
 
     /* Enable microphone */
-    xz_start_mic_for_listening("wake word conversation");
+    if (!xz_start_mic_for_listening("wake word conversation"))
+    {
+        g_app.state = kDeviceStateIdle;
+        xiaozhi_ui_chat_status("   就绪");
+        xiaozhi_ui_chat_output("麦克风启动失败");
+        return;
+    }
 
     /* Send listen start message to server */
     if (ws_send_listen_start(&g_app.ws.clnt, g_app.ws.session_id, kListeningModeAutoStop))
@@ -251,7 +289,13 @@ static void tts_stop_restart_listening(struct rt_work *work, void *work_data)
 
     /* Multi-turn conversation: keep listening without restarting wake word detection */
     g_app.state = kDeviceStateListening;
-    xz_start_mic_for_listening("tts delayed restart");
+    if (!xz_start_mic_for_listening("tts delayed restart"))
+    {
+        g_app.state = kDeviceStateIdle;
+        xiaozhi_ui_chat_status("   就绪");
+        xiaozhi_ui_chat_output("麦克风启动失败");
+        return;
+    }
 
     /* Try to send listen start */
     if (ws_send_listen_start(&g_app.ws.clnt, g_app.ws.session_id, kListeningModeAutoStop))
@@ -480,9 +524,23 @@ static void xz_handle_button_short_press(void)
             xz_wakeword_stop();
         }
 
-        xz_start_mic_for_listening("button short press");
-        ws_send_listen_start(&g_app.ws.clnt, g_app.ws.session_id,
-                             kListeningModeAutoStop);
+        if (!xz_start_mic_for_listening("button short press"))
+        {
+            g_app.state = kDeviceStateIdle;
+            xiaozhi_ui_chat_status("   就绪");
+            xiaozhi_ui_chat_output("麦克风启动失败");
+            return;
+        }
+
+        if (!ws_send_listen_start(&g_app.ws.clnt, g_app.ws.session_id,
+                                  kListeningModeAutoStop))
+        {
+            xz_mic(0);
+            g_app.state = kDeviceStateIdle;
+            xiaozhi_ui_chat_status("   就绪");
+            xiaozhi_ui_chat_output("聆听启动失败");
+            xz_m33_wake_resume_listening("button listen start failed");
+        }
     }
     else
     {
@@ -563,7 +621,13 @@ void xz_event_thread_entry(void *param)
             if (g_app.state == kDeviceStateSpeaking && g_app.multi_turn_conversation_enabled && g_app.ws.is_connected)
             {
                 g_app.state = kDeviceStateListening;
-                xz_start_mic_for_listening("sentence end timeout");
+                if (!xz_start_mic_for_listening("sentence end timeout"))
+                {
+                    g_app.state = kDeviceStateIdle;
+                    xiaozhi_ui_chat_status("   就绪");
+                    xiaozhi_ui_chat_output("麦克风启动失败");
+                    continue;
+                }
 
                 /* Try to send listen start */
                 if (ws_send_listen_start(&g_app.ws.clnt, g_app.ws.session_id, kListeningModeAutoStop))
@@ -578,6 +642,7 @@ void xz_event_thread_entry(void *param)
                     /* Reset state if failed */
                     g_app.state = kDeviceStateIdle;
                     xz_mic(0);
+                    xz_m33_wake_resume_listening("sentence timeout listen restart failed");
                 }
             }
             else if (!g_app.ws.is_connected)
@@ -761,6 +826,7 @@ void xz_audio_send_using_websocket(uint8_t *data, int len)
                 err_t err = wsock_write(&g_app.ws.clnt, (const char *)data, len, OPCODE_BINARY);
                 if (err != ERR_OK)
                 {
+                    xz_audio_diag_note_binary_fail();
                     LOG_D("wsock_write failed: %d, connection may be closing\n", err);
                     // Write failed, mark connection as disconnected
                     if (err == ERR_CLSD || err == ERR_RST)
@@ -768,12 +834,17 @@ void xz_audio_send_using_websocket(uint8_t *data, int len)
                         g_app.ws.is_connected = 0;
                     }
                 }
+                else
+                {
+                    xz_audio_diag_note_binary_tx(len);
+                }
             }
             rt_mutex_release(g_app.ws.ws_write_mutex);
         }
         else
         {
             // Cannot get lock or not initialized, skip this send
+            xz_audio_diag_note_binary_busy();
             LOG_D("WebSocket write busy, skip audio data\n");
         }
     }
@@ -1286,7 +1357,14 @@ void Message_handle(const uint8_t *data, uint16_t len)
             }
 
             g_app.state = kDeviceStateListening;
-            xz_start_mic_for_listening("pending listen on hello");
+            if (!xz_start_mic_for_listening("pending listen on hello"))
+            {
+                g_app.state = kDeviceStateIdle;
+                xiaozhi_ui_chat_status("   就绪");
+                xiaozhi_ui_chat_output("麦克风启动失败");
+                return;
+            }
+
             if (ws_send_listen_start(&g_app.ws.clnt, g_app.ws.session_id, kListeningModeAutoStop))
             {
                 xiaozhi_ui_chat_status("   聆听中");
@@ -1408,7 +1486,14 @@ void Message_handle(const uint8_t *data, uint16_t len)
                     LOG_W("Delay timer not available, restarting listening immediately");
                     /* Fallback: restart immediately */
                     g_app.state = kDeviceStateListening;
-                    xz_start_mic_for_listening("tts stop restart");
+                    if (!xz_start_mic_for_listening("tts stop restart"))
+                    {
+                        g_app.state = kDeviceStateIdle;
+                        xiaozhi_ui_chat_status("   就绪");
+                        xiaozhi_ui_chat_output("麦克风启动失败");
+                        return;
+                    }
+
                     if (ws_send_listen_start(&g_app.ws.clnt, g_app.ws.session_id, kListeningModeAutoStop))
                     {
                         xiaozhi_ui_chat_status("   聆听中");
