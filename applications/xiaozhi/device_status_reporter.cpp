@@ -443,6 +443,46 @@ int device_status_reporter_build_event_url(char *buffer, rt_size_t buffer_len)
     return RT_EOK;
 }
 
+int device_status_reporter_build_notification_url(char *buffer, rt_size_t buffer_len)
+{
+    const char *marker;
+    rt_size_t prefix_len;
+    int written;
+
+    if ((buffer == RT_NULL) || (buffer_len == 0))
+    {
+        return -RT_EINVAL;
+    }
+
+    buffer[0] = '\0';
+    if (s_report_url[0] == '\0')
+    {
+        return -RT_EEMPTY;
+    }
+
+    marker = rt_strstr(s_report_url, "/device/status/report");
+    if (marker == RT_NULL)
+    {
+        marker = rt_strstr(s_report_url, "/status/report");
+    }
+    if (marker == RT_NULL)
+    {
+        return -RT_ERROR;
+    }
+
+    prefix_len = (rt_size_t)(marker - s_report_url);
+    written = rt_snprintf(buffer, buffer_len, "%.*s/notification/device/send",
+                          (int)prefix_len,
+                          s_report_url);
+    if ((written < 0) || ((rt_size_t)written >= buffer_len))
+    {
+        buffer[0] = '\0';
+        return -RT_ENOMEM;
+    }
+
+    return RT_EOK;
+}
+
 static void device_status_report_thread(void *parameter)
 {
     (void)parameter;

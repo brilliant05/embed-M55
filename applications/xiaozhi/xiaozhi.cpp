@@ -11,6 +11,7 @@
 
 #include "xiaozhi.h"
 #include "sos_service.h"
+#include "guardian_notification_service.h"
 #include "wake_word/xiaozhi_wakeword.h"
 #include <lwip/apps/websocket_client.h>
 #include <cJSON.h>
@@ -845,9 +846,16 @@ void xz_audio_send_using_websocket(uint8_t *data, int len)
         }
         else
         {
-            // Cannot get lock or not initialized, skip this send
+            /* Cannot get lock or not initialized, skip this send */
             xz_audio_diag_note_binary_busy();
-            LOG_D("WebSocket write busy, skip audio data\n");
+            static rt_tick_t s_last_busy_log_tick;
+            rt_tick_t now = rt_tick_get();
+
+            if ((now - s_last_busy_log_tick) >= rt_tick_from_millisecond(1000))
+            {
+                s_last_busy_log_tick = now;
+                LOG_D("WebSocket write busy, skip audio data\n");
+            }
         }
     }
 }
@@ -1279,7 +1287,7 @@ void Message_handle(const uint8_t *data, uint16_t len)
         rt_bool_t pending_listen = g_app.pending_listen_start;
         if (!pending_listen && !in_listening)
         {
-            xiaozhi_ui_chat_status("   待命中");
+            xiaozhi_ui_chat_status("   等待唤醒");
             xiaozhi_ui_chat_output(" ");
             xiaozhi_ui_update_emoji("neutral");
             LOG_I("Waiting...\n");
@@ -1603,6 +1611,10 @@ void Message_handle(const uint8_t *data, uint16_t len)
             if (sos_service_handle_voice_text(stt_text))
             {
                 LOG_I("sos: handled voice command locally");
+            }
+            else if (guardian_notification_handle_voice_text(stt_text, g_app.ws.session_id))
+            {
+                LOG_I("guardian: handled voice command locally");
             }
 #ifdef BSP_USING_DEEPCRAFT_AI
             else if (vision_service_handle_voice_text(stt_text))

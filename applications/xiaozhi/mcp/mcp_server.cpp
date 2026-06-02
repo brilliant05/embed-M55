@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 #include "../iot/thing_manager.h"
+#include "../guardian_notification_service.h"
 #include <webclient.h>
 // #include "lwip/apps/websocket_client.h"   // 提供 wsock_write 和 OPCODE_TEXT 定义
 #include "xiaozhi.h"        // 提供 g_app 定义
@@ -141,6 +142,29 @@ void McpServer::AddCommonTools()
             return true;
         });
     }
+
+    AddTool("self.guardian_notification.send",
+            "Send a spoken notification from the device owner to all bound guardians. "
+            "MUST call when user says 通知看护者/告诉看护者/提醒看护者/给看护者发消息. "
+            "Put the notification body in message and the original STT text in transcript.",
+            PropertyList(
+    {
+        Property("message", kPropertyTypeString),
+        Property("transcript", kPropertyTypeString, std::string(""))
+    }),
+    [ = ](const PropertyList & properties) -> ReturnValue
+    {
+        std::string message = properties["message"].value<std::string>();
+        std::string transcript = properties["transcript"].value<std::string>();
+        int ret = guardian_notification_send(message.c_str(),
+                                             transcript.empty() ? message.c_str() : transcript.c_str(),
+                                             reinterpret_cast<const char *>(g_app.ws.session_id));
+        if (ret == RT_EOK)
+        {
+            return std::string("notification_queued");
+        }
+        return std::string("notification_failed");
+    });
 #endif
 
 #ifdef BSP_USING_DEEPCRAFT_AI
