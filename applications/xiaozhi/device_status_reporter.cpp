@@ -358,6 +358,11 @@ void device_status_reporter_set_device_code(const char *device_code)
     (void)device_status_config_save();
 }
 
+const char *device_status_reporter_get_url(void)
+{
+    return s_report_url;
+}
+
 const char *device_status_reporter_get_device_code(void)
 {
     return device_status_get_code();

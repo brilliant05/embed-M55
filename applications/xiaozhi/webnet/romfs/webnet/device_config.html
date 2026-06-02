@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <meta charset="utf-8">
+    <title>Device Report Setup</title>
+    <style>
+        body {
+            font-family: Arial;
+            margin: 40px auto;
+            max-width: 720px;
+            background: linear-gradient(180deg, #eef4ff 0%, #f7f9fc 48%, #ffffff 100%);
+            color: #182235;
+        }
+
+        .card {
+            background: #fff;
+            padding: 28px;
+            border-radius: 16px;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.14);
+        }
+
+        .title-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+        }
+
+        h2 {
+            margin: 0;
+        }
+
+        a {
+            color: #2563eb;
+            text-decoration: none;
+            font-size: 14px;
+        }
+
+        .desc {
+            margin: 10px 0 22px 0;
+            color: #637083;
+            line-height: 1.5;
+            font-size: 14px;
+        }
+
+        label {
+            display: block;
+            color: #39465a;
+            font-size: 14px;
+            font-weight: bold;
+            margin-top: 16px;
+        }
+
+        input[type=text] {
+            width: 100%;
+            padding: 14px;
+            margin: 8px 0;
+            border: 1px solid #d7dfed;
+            border-radius: 10px;
+            font-size: 16px;
+            box-sizing: border-box;
+        }
+
+        .hint {
+            background: #f3f7ff;
+            border: 1px solid #dce8ff;
+            border-radius: 12px;
+            padding: 12px;
+            color: #526179;
+            font-size: 13px;
+            line-height: 1.5;
+            margin-top: 12px;
+        }
+
+        .actions {
+            display: flex;
+            gap: 10px;
+            margin-top: 20px;
+        }
+
+        button {
+            flex: 1;
+            padding: 14px;
+            font-size: 16px;
+            border-radius: 10px;
+            border: none;
+            color: #fff;
+            cursor: pointer;
+        }
+
+        #save_btn {
+            background: #2563eb;
+        }
+
+        #test_btn {
+            background: #0f9f6e;
+        }
+
+        #message {
+            min-height: 24px;
+            margin-top: 14px;
+            font-weight: bold;
+        }
+    </style>
+</head>
+
+<body>
+    <div class="card">
+        <div class="title-row">
+            <h2>设备上报配置</h2>
+            <a href="/index.html">返回 WiFi 配置</a>
+        </div>
+
+        <p class="desc">
+            配置设备状态上报地址和设备编码。保存后写入 /flash/device_status_config.json，重启或重新烧录应用后仍可继续使用。
+        </p>
+
+        <label for="report_url_input">上报地址</label>
+        <input type="text" id="report_url_input" placeholder="http://后端IP:8080/api/device/status/report">
+
+        <label for="device_code_input">设备编码</label>
+        <input type="text" id="device_code_input" placeholder="默认使用设备 MAC 地址">
+
+        <div class="hint">
+            示例：<code>http://192.168.110.6:8080/api/device/status/report</code><br>
+            设备编码应与后端绑定的 deviceCode 一致；不填写时固件默认使用 MAC 地址。
+        </div>
+
+        <div class="actions">
+            <button type="button" id="save_btn" onclick="saveDeviceStatusConfig()">保存配置</button>
+            <button type="button" id="test_btn" onclick="testDeviceStatusReport()">测试上报</button>
+        </div>
+
+        <div id="message"></div>
+    </div>
+
+    <script>
+        function setMessage(text, ok) {
+            const msg = document.getElementById("message");
+            msg.style.color = ok ? "#0f9f6e" : "#d32f2f";
+            msg.innerText = text;
+        }
+
+        function loadDeviceStatusConfig() {
+            fetch("/cgi-bin/device_status_config")
+                .then(res => res.json())
+                .then(cfg => {
+                    if (!cfg.success) {
+                        setMessage("读取设备配置失败", false);
+                        return;
+                    }
+                    document.getElementById("report_url_input").value = cfg.reportUrl || "";
+                    document.getElementById("device_code_input").value = cfg.deviceCode || "";
+                })
+                .catch(err => {
+                    console.error(err);
+                    setMessage("读取设备配置失败", false);
+                });
+        }
+
+        function saveDeviceStatusConfig() {
+            const url = document.getElementById("report_url_input").value.trim();
+            const code = document.getElementById("device_code_input").value.trim();
+            const api = "/cgi-bin/device_status_save?report_url=" +
+                encodeURIComponent(url) + "&device_code=" + encodeURIComponent(code);
+
+            setMessage("正在保存...", true);
+            fetch(api)
+                .then(res => res.json())
+                .then(ret => {
+                    setMessage(ret.success ? "配置已保存" : "保存失败", !!ret.success);
+                    if (ret.success) {
+                        document.getElementById("report_url_input").value = ret.reportUrl || "";
+                        document.getElementById("device_code_input").value = ret.deviceCode || "";
+                    }
+                })
+                .catch(err => {
+                    console.error(err);
+                    setMessage("保存失败", false);
+                });
+        }
+
+        function testDeviceStatusReport() {
+            setMessage("正在测试上报...", true);
+            fetch("/cgi-bin/device_status_test")
+                .then(res => res.json())
+                .then(ret => {
+                    setMessage(ret.success ? "测试上报成功" : "测试上报失败，请检查后端地址和网络", !!ret.success);
+                })
+                .catch(err => {
+                    console.error(err);
+                    setMessage("测试上报失败", false);
+                });
+        }
+
+        loadDeviceStatusConfig();
+    </script>
+</body>
+
+</html>

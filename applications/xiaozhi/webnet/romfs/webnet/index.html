@@ -10,7 +10,8 @@
             margin: 40px auto;
             max-width: 720px;
             text-align: center;
-            background: #f7f9fc;
+            background: linear-gradient(180deg, #eef4ff 0%, #f7f9fc 45%, #ffffff 100%);
+            color: #182235;
         }
 
         .card {
@@ -19,6 +20,26 @@
             border-radius: 16px;
             box-shadow: 0 10px 30px rgba(0, 0, 0, 0.15);
             margin-bottom: 20px;
+        }
+
+        .card-title {
+            margin: 0 0 8px 0;
+        }
+
+        .card-desc {
+            margin: 0 0 18px 0;
+            color: #637083;
+            line-height: 1.5;
+            font-size: 14px;
+        }
+
+        .field-label {
+            display: block;
+            text-align: left;
+            color: #39465a;
+            font-size: 14px;
+            font-weight: bold;
+            margin-top: 14px;
         }
 
         select,
@@ -65,6 +86,50 @@
             font-weight: bold;
         }
 
+        .device-actions {
+            display: flex;
+            justify-content: space-between;
+            gap: 10px;
+            margin-top: 18px;
+        }
+
+        .device-actions button {
+            flex: 1;
+            padding: 14px;
+            font-size: 16px;
+            border-radius: 10px;
+            border: none;
+            color: #fff;
+            cursor: pointer;
+        }
+
+        #save_device_btn {
+            background: #2563eb;
+        }
+
+        #test_device_btn {
+            background: #0f9f6e;
+        }
+
+        .hint-box {
+            text-align: left;
+            background: #f3f7ff;
+            border: 1px solid #dce8ff;
+            border-radius: 12px;
+            padding: 12px;
+            color: #526179;
+            font-size: 13px;
+            line-height: 1.5;
+            margin-top: 12px;
+        }
+
+        #device_status_msg {
+            min-height: 22px;
+            margin-top: 12px;
+            color: #1976d2;
+            font-weight: bold;
+        }
+
         /* README 卡片样式 */
         .readme-card {
             text-align: left;
@@ -102,15 +167,18 @@
 <body>
 
     <div class="card">
-        <h2>WiFi Setup</h2>
+        <h2 class="card-title">WiFi Setup</h2>
+        <p class="card-desc">Connect the board to your local network. After connection, open the device IP in a browser to update report settings.</p>
 
         <!-- SSID 下拉 + 手动输入 -->
+        <label class="field-label" for="ssid_select">WiFi network</label>
         <select id="ssid_select">
             <option value="">-- Select WiFi --</option>
         </select>
         <input type="text" id="ssid_input" name="ssid" placeholder="Or type SSID manually">
 
         <!-- 密码输入 -->
+        <label class="field-label" for="password_input">WiFi password</label>
         <input type="password" id="password_input" name="password" placeholder="Password">
 
         <!-- 按钮水平排列 -->
@@ -125,6 +193,29 @@
         </div>
 
         <div id="scan_status"></div>
+    </div>
+
+    <div class="card">
+        <h2 class="card-title">设备上报配置</h2>
+        <p class="card-desc">用于配置设备状态上报地址和设备编码，保存后会写入 /flash/device_status_config.json。也可以打开 <a href="/device_config.html">独立设备配置页</a>。</p>
+
+        <label class="field-label" for="report_url_input">上报地址</label>
+        <input type="text" id="report_url_input" placeholder="http://后端IP:8080/api/device/status/report">
+
+        <label class="field-label" for="device_code_input">设备编码</label>
+        <input type="text" id="device_code_input" placeholder="默认使用设备 MAC 地址">
+
+        <div class="hint-box">
+            示例：<code>http://192.168.110.6:8080/api/device/status/report</code><br>
+            设备编码建议与后端设备档案中的 deviceCode 保持一致；不填写时固件默认使用 MAC 地址。
+        </div>
+
+        <div class="device-actions">
+            <button type="button" id="save_device_btn" onclick="saveDeviceStatusConfig()">保存配置</button>
+            <button type="button" id="test_device_btn" onclick="testDeviceStatusReport()">测试上报</button>
+        </div>
+
+        <div id="device_status_msg"></div>
     </div>
 
     <div class="card readme-card">
@@ -180,15 +271,6 @@
             </div>
         </div>
     </div>
-
-    <script>
-        // README 折叠功能
-        function toggleReadme() {
-            const content = document.getElementById("readme_content");
-            content.style.display = (content.style.display === "none") ? "block" : "none";
-        }
-    </script>
-
 
     <script>
         let isScanning = false;  // 扫描状态标志
@@ -252,6 +334,64 @@
                 });
         }
 
+        function setDeviceMessage(text, ok) {
+            const msg = document.getElementById("device_status_msg");
+            msg.style.color = ok ? "#0f9f6e" : "#d32f2f";
+            msg.innerText = text;
+        }
+
+        function loadDeviceStatusConfig() {
+            fetch("/cgi-bin/device_status_config")
+                .then(res => res.json())
+                .then(cfg => {
+                    if (!cfg.success) {
+                        setDeviceMessage("读取设备配置失败", false);
+                        return;
+                    }
+                    document.getElementById("report_url_input").value = cfg.reportUrl || "";
+                    document.getElementById("device_code_input").value = cfg.deviceCode || "";
+                })
+                .catch(err => {
+                    console.error(err);
+                    setDeviceMessage("读取设备配置失败", false);
+                });
+        }
+
+        function saveDeviceStatusConfig() {
+            const url = document.getElementById("report_url_input").value.trim();
+            const code = document.getElementById("device_code_input").value.trim();
+            const api = "/cgi-bin/device_status_save?report_url=" +
+                encodeURIComponent(url) + "&device_code=" + encodeURIComponent(code);
+
+            setDeviceMessage("正在保存...", true);
+            fetch(api)
+                .then(res => res.json())
+                .then(ret => {
+                    setDeviceMessage(ret.success ? "配置已保存" : "保存失败", !!ret.success);
+                    if (ret.success) {
+                        document.getElementById("report_url_input").value = ret.reportUrl || "";
+                        document.getElementById("device_code_input").value = ret.deviceCode || "";
+                    }
+                })
+                .catch(err => {
+                    console.error(err);
+                    setDeviceMessage("保存失败", false);
+                });
+        }
+
+        function testDeviceStatusReport() {
+            setDeviceMessage("正在测试上报...", true);
+            fetch("/cgi-bin/device_status_test")
+                .then(res => res.json())
+                .then(ret => {
+                    setDeviceMessage(ret.success ? "测试上报成功" : "测试上报失败，请检查后端地址和网络", !!ret.success);
+                })
+                .catch(err => {
+                    console.error(err);
+                    setDeviceMessage("测试上报失败", false);
+                });
+        }
+
         // 下拉选择填入 SSID 输入框
         document.getElementById("ssid_select").addEventListener("change", function () {
             document.getElementById("ssid_input").value = this.value;
@@ -268,6 +408,8 @@
             const content = document.getElementById("readme_content");
             content.style.display = (content.style.display === "none") ? "block" : "none";
         }
+
+        loadDeviceStatusConfig();
     </script>
 
     <footer style="margin-top:30px;color:#888;font-size:14px">Powered by RT-Thread</footer>

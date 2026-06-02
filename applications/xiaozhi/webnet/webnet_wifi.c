@@ -12,12 +12,14 @@
 #include <webnet.h>
 #include <wn_module.h>
 #include <wlan_mgnt.h>
+#include <netdev.h>
 #include <dfs_file.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <cJSON.h>
 #include <cy_syslib.h>
+#include "device_status_reporter.h"
 #include "wifi_manager.h"
 #include "xiaozhi_ui.h"
 
@@ -48,6 +50,7 @@ static rt_bool_t s_sta_connected = RT_FALSE;
 /* AP display and runtime config */
 static char s_ap_ssid[33] = WIFI_AP_SSID;
 static char s_ap_info_text[128] = "SSID: " WIFI_AP_SSID " 密码: " WIFI_AP_PASSWORD " IP:192.168.169.1";
+static rt_bool_t s_web_server_started = RT_FALSE;
 
 /* Temporary storage for current WiFi credentials */
 static char s_saved_ssid[64] = {0};
@@ -57,6 +60,8 @@ static char s_saved_password[64] = {0};
 static struct rt_wlan_info s_scan_result[MAX_SCAN_RESULTS];
 static int s_scan_cnt = 0;
 static struct rt_wlan_info *s_scan_filter = RT_NULL;
+
+static void web_portal_start(const char *reason);
 
 static void wifi_ap_build_runtime_config(void)
 {
@@ -349,6 +354,90 @@ static void cgi_wifi_scan(struct webnet_session *session)
     webnet_session_write(session, (rt_uint8_t *)s_result_buffer, len);
 }
 
+static void cgi_send_json(struct webnet_session *session, cJSON *root)
+{
+    char *json;
+    int len;
+
+    if (root == RT_NULL)
+    {
+        len = rt_snprintf(s_result_buffer, RESULT_BUF_SIZE, "{\"success\":false,\"message\":\"no memory\"}");
+        webnet_session_set_header(session, "application/json", 200, "OK", len);
+        webnet_session_write(session, (rt_uint8_t *)s_result_buffer, len);
+        return;
+    }
+
+    json = cJSON_PrintUnformatted(root);
+    if (json == RT_NULL)
+    {
+        cJSON_Delete(root);
+        len = rt_snprintf(s_result_buffer, RESULT_BUF_SIZE, "{\"success\":false,\"message\":\"json failed\"}");
+        webnet_session_set_header(session, "application/json", 200, "OK", len);
+        webnet_session_write(session, (rt_uint8_t *)s_result_buffer, len);
+        return;
+    }
+
+    len = rt_strlen(json);
+    webnet_session_set_header(session, "application/json", 200, "OK", len);
+    webnet_session_write(session, (rt_uint8_t *)json, len);
+    cJSON_free(json);
+    cJSON_Delete(root);
+}
+
+static void cgi_device_status_config(struct webnet_session *session)
+{
+    cJSON *root = cJSON_CreateObject();
+
+    if (root != RT_NULL)
+    {
+        cJSON_AddBoolToObject(root, "success", true);
+        cJSON_AddStringToObject(root, "reportUrl", device_status_reporter_get_url());
+        cJSON_AddStringToObject(root, "deviceCode", device_status_reporter_get_device_code());
+        cJSON_AddStringToObject(root, "defaultReportPath", "/api/device/status/report");
+    }
+
+    cgi_send_json(session, root);
+}
+
+static void cgi_device_status_save(struct webnet_session *session)
+{
+    struct webnet_request *request = session->request;
+    const char *report_url = webnet_request_get_query(request, "report_url");
+    const char *device_code = webnet_request_get_query(request, "device_code");
+    cJSON *root;
+
+    device_status_reporter_set_url(report_url ? report_url : "");
+    device_status_reporter_set_device_code(device_code ? device_code : "");
+
+    root = cJSON_CreateObject();
+    if (root != RT_NULL)
+    {
+        cJSON_AddBoolToObject(root, "success", true);
+        cJSON_AddStringToObject(root, "message", "saved");
+        cJSON_AddStringToObject(root, "reportUrl", device_status_reporter_get_url());
+        cJSON_AddStringToObject(root, "deviceCode", device_status_reporter_get_device_code());
+    }
+
+    cgi_send_json(session, root);
+}
+
+static void cgi_device_status_test(struct webnet_session *session)
+{
+    int ret = device_status_report_now();
+    cJSON *root = cJSON_CreateObject();
+
+    if (root != RT_NULL)
+    {
+        cJSON_AddBoolToObject(root, "success", ret == RT_EOK ? true : false);
+        cJSON_AddNumberToObject(root, "result", ret);
+        cJSON_AddStringToObject(root,
+                                "message",
+                                ret == RT_EOK ? "report ok" : "report failed");
+    }
+
+    cgi_send_json(session, root);
+}
+
 static void wlan_ready_handler(int event, struct rt_wlan_buff *buff, void *parameter)
 {
     if (event == RT_WLAN_EVT_READY && !s_sta_connected)
@@ -367,6 +456,7 @@ static void wlan_ready_handler(int event, struct rt_wlan_buff *buff, void *param
         rt_wlan_ap_stop();
         LOG_I("Soft-AP stopped. Configuration completed");
 
+        web_portal_start("sta after ap config");
         xiaozhi_ui_clear_info();
         ws_xiaozhi_init();
     }
@@ -444,6 +534,26 @@ static void cgi_wifi_connect(struct webnet_session *session)
     webnet_session_write(session, (const rt_uint8_t*)s_result_buffer, len);
 }
 
+static void web_portal_start(const char *reason)
+{
+    if (s_web_server_started)
+    {
+        return;
+    }
+
+    webnet_init();
+    s_web_server_started = RT_TRUE;
+    LOG_I("HTTP Server started%s%s",
+          reason ? ": " : "",
+          reason ? reason : "");
+
+    webnet_cgi_register("wifi_connect", cgi_wifi_connect);
+    webnet_cgi_register("wifi_scan", cgi_wifi_scan);
+    webnet_cgi_register("device_status_config", cgi_device_status_config);
+    webnet_cgi_register("device_status_save", cgi_device_status_save);
+    webnet_cgi_register("device_status_test", cgi_device_status_test);
+}
+
 /**
  * @brief Start AP configuration mode
  */
@@ -484,11 +594,7 @@ static void start_ap_config_mode(void)
     rt_thread_mdelay(1000);
 
     /* Start HTTP server after AP is fully ready */
-    webnet_init();
-    LOG_I("HTTP Server started");
-
-    webnet_cgi_register("wifi_connect", cgi_wifi_connect);
-    webnet_cgi_register("wifi_scan", cgi_wifi_scan);
+    web_portal_start("ap config");
 
     xiaozhi_ui_show_ap_config(s_ap_info_text);
 
@@ -572,8 +678,19 @@ static rt_err_t try_connect_with_saved_config(void)
         rt_thread_mdelay(500);
         if (rt_wlan_is_connected())
         {
+            char ip_address[32] = {0};
+            struct netdev *netdev;
+
             LOG_I("Connected to %s successfully", ssid);
             s_sta_connected = RT_TRUE;
+
+            web_portal_start("sta");
+            netdev = netdev_get_by_name("w0");
+            if (netdev != RT_NULL)
+            {
+                (void)inet_ntoa_r(netdev->ip_addr, ip_address, sizeof(ip_address));
+                LOG_I("Device config portal: http://%s/index.html", ip_address);
+            }
 
             xiaozhi_ui_clear_info();
             ws_xiaozhi_init();
