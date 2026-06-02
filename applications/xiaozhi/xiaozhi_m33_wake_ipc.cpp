@@ -13,6 +13,7 @@
 #define XZ_IPC_TAG       0x585AU     /* XZ */
 #define XZ_IPC_WAKE      0x574BU     /* WK */
 #define XZ_IPC_RESUME    0x5253U     /* RS */
+#define XZ_IPC_PAUSE     0x5053U     /* PS */
 
 static rt_device_t s_ipc_dev = RT_NULL;
 static rt_thread_t s_ipc_thread = RT_NULL;
@@ -87,6 +88,17 @@ int xz_m33_wake_ipc_resume(void)
     if (ret == RT_EOK)
     {
         s_waiting_resume = RT_FALSE;
+    }
+
+    return ret;
+}
+
+int xz_m33_wake_ipc_pause(void)
+{
+    int ret = m33_wake_ipc_send(XZ_IPC_PAUSE);
+    if (ret == RT_EOK)
+    {
+        s_waiting_resume = RT_TRUE;
     }
 
     return ret;

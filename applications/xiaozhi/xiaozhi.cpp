@@ -69,7 +69,25 @@ static rt_bool_t s_button_long_handled = RT_FALSE;
 
 #ifdef BSP_USING_IPC
 extern int xz_m33_wake_ipc_resume(void);
+extern int xz_m33_wake_ipc_pause(void);
 #endif
+
+static void xz_m33_wake_pause_listening(const char *reason)
+{
+#ifdef BSP_USING_IPC
+    int ret = xz_m33_wake_ipc_pause();
+    if (ret == RT_EOK)
+    {
+        LOG_D("M33 wake listener paused: %s", reason);
+    }
+    else
+    {
+        LOG_W("M33 wake pause failed (%d): %s", ret, reason);
+    }
+#else
+    (void)reason;
+#endif
+}
 
 static void xz_m33_wake_resume_listening(const char *reason)
 {
@@ -90,6 +108,13 @@ static void xz_m33_wake_resume_listening(const char *reason)
 #else
     (void)reason;
 #endif
+}
+
+static void xz_start_mic_for_listening(const char *reason)
+{
+    xz_m33_wake_pause_listening(reason);
+    rt_thread_mdelay(80);
+    xz_mic(1);
 }
 
 /* Wake word detection callback - optimized for quick response */
@@ -181,7 +206,7 @@ void xz_wakeword_detected_callback(const char *wake_word, float confidence)
     }
 
     /* Enable microphone */
-    xz_mic(1);
+    xz_start_mic_for_listening("wake word conversation");
 
     /* Send listen start message to server */
     if (ws_send_listen_start(&g_app.ws.clnt, g_app.ws.session_id, kListeningModeAutoStop))
@@ -226,7 +251,7 @@ static void tts_stop_restart_listening(struct rt_work *work, void *work_data)
 
     /* Multi-turn conversation: keep listening without restarting wake word detection */
     g_app.state = kDeviceStateListening;
-    xz_mic(1);
+    xz_start_mic_for_listening("tts delayed restart");
 
     /* Try to send listen start */
     if (ws_send_listen_start(&g_app.ws.clnt, g_app.ws.session_id, kListeningModeAutoStop))
@@ -455,7 +480,7 @@ static void xz_handle_button_short_press(void)
             xz_wakeword_stop();
         }
 
-        xz_mic(1);
+        xz_start_mic_for_listening("button short press");
         ws_send_listen_start(&g_app.ws.clnt, g_app.ws.session_id,
                              kListeningModeAutoStop);
     }
@@ -538,7 +563,7 @@ void xz_event_thread_entry(void *param)
             if (g_app.state == kDeviceStateSpeaking && g_app.multi_turn_conversation_enabled && g_app.ws.is_connected)
             {
                 g_app.state = kDeviceStateListening;
-                xz_mic(1);
+                xz_start_mic_for_listening("sentence end timeout");
 
                 /* Try to send listen start */
                 if (ws_send_listen_start(&g_app.ws.clnt, g_app.ws.session_id, kListeningModeAutoStop))
@@ -1261,7 +1286,7 @@ void Message_handle(const uint8_t *data, uint16_t len)
             }
 
             g_app.state = kDeviceStateListening;
-            xz_mic(1);
+            xz_start_mic_for_listening("pending listen on hello");
             if (ws_send_listen_start(&g_app.ws.clnt, g_app.ws.session_id, kListeningModeAutoStop))
             {
                 xiaozhi_ui_chat_status("   聆听中");
@@ -1383,7 +1408,7 @@ void Message_handle(const uint8_t *data, uint16_t len)
                     LOG_W("Delay timer not available, restarting listening immediately");
                     /* Fallback: restart immediately */
                     g_app.state = kDeviceStateListening;
-                    xz_mic(1);
+                    xz_start_mic_for_listening("tts stop restart");
                     if (ws_send_listen_start(&g_app.ws.clnt, g_app.ws.session_id, kListeningModeAutoStop))
                     {
                         xiaozhi_ui_chat_status("   聆听中");
