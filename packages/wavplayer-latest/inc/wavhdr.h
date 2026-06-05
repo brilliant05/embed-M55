@@ -30,7 +30,6 @@ struct wav_header
 
     char  data_id[4];                       /* "data" */
     int   data_datasize;                    /* data chunk size,pcm_size - 44 */
-    int   data_offset;                      /* data chunk payload offset */
 };
 
 /**

@@ -35,7 +35,11 @@
 #define TTS_STOP_DELAY_MS 500
 #define BUTTON_DEBOUNCE_MS 20
 #define WAKEWORD_INIT_FLAG_RESET 0
-#define TTS_SENTENCE_TIMEOUT_MS 6000
+#define TTS_SENTENCE_END_IDLE_MS 2500
+#define TTS_SENTENCE_START_BASE_MS 3500
+#define TTS_SENTENCE_START_PER_CHAR_MS 260
+#define TTS_SENTENCE_START_MIN_MS 8000
+#define TTS_SENTENCE_START_MAX_MS 30000
 
 /* Global application state */
 xiaozhi_app_t g_app =
@@ -275,13 +279,81 @@ void xz_wakeword_detected_callback(const char *wake_word, float confidence)
 static void tts_sentence_end_timeout(void *parameter)
 {
     uint32_t tick = rt_tick_get();
-    LOG_D("TTS sentence end timeout at tick=%u, sending event to restart listening for multi-turn conversation", tick);
+    LOG_D("TTS sentence idle timeout at tick=%u", tick);
 
     /* Send event to button thread to handle the restart in non-ISR context */
     rt_err_t ev_ret = rt_event_send(g_app.button_event, TIMEOUT_EVENT);
     if (ev_ret != RT_EOK)
     {
         LOG_W("rt_event_send returned %d from timer callback", ev_ret);
+    }
+}
+
+static rt_uint32_t xz_utf8_char_count(const char *text)
+{
+    rt_uint32_t count = 0;
+    const unsigned char *p = (const unsigned char *)text;
+
+    if (p == RT_NULL)
+    {
+        return 0;
+    }
+
+    while (*p)
+    {
+        if ((*p & 0xC0) != 0x80)
+        {
+            count++;
+        }
+        p++;
+    }
+
+    return count;
+}
+
+static rt_uint32_t xz_tts_timeout_from_text(const char *text)
+{
+    rt_uint32_t char_count = xz_utf8_char_count(text);
+    rt_uint32_t timeout_ms = TTS_SENTENCE_START_BASE_MS +
+                             char_count * TTS_SENTENCE_START_PER_CHAR_MS;
+
+    if (timeout_ms < TTS_SENTENCE_START_MIN_MS)
+    {
+        timeout_ms = TTS_SENTENCE_START_MIN_MS;
+    }
+    else if (timeout_ms > TTS_SENTENCE_START_MAX_MS)
+    {
+        timeout_ms = TTS_SENTENCE_START_MAX_MS;
+    }
+
+    return timeout_ms;
+}
+
+static void xz_restart_tts_idle_timer(rt_uint32_t timeout_ms, const char *reason)
+{
+    rt_tick_t timeout_tick;
+    rt_err_t ret;
+
+    if (g_app.tts_sentence_end_timer == RT_NULL)
+    {
+        return;
+    }
+
+    timeout_tick = rt_tick_from_millisecond(timeout_ms);
+    rt_timer_stop(g_app.tts_sentence_end_timer);
+    rt_timer_control(g_app.tts_sentence_end_timer,
+                     RT_TIMER_CTRL_SET_TIME,
+                     &timeout_tick);
+
+    ret = rt_timer_start(g_app.tts_sentence_end_timer);
+    if (ret == RT_EOK)
+    {
+        LOG_D("Started TTS idle timer (%u ms): %s", timeout_ms, reason);
+    }
+    else
+    {
+        LOG_W("Failed to start TTS idle timer (%u ms): %s ret=%d",
+              timeout_ms, reason, ret);
     }
 }
 
@@ -617,14 +689,15 @@ void xz_event_thread_entry(void *param)
 
         if (evt & TIMEOUT_EVENT)
         {
-            /* Handle TTS sentence end timeout for multi-turn conversation */
-            LOG_I("Processing TTS sentence end timeout event");
+            LOG_I("Processing TTS sentence idle timeout event");
 
-            /* Only restart listening if we're still in speaking state, multi-turn is enabled, and connected */
-            if (g_app.state == kDeviceStateSpeaking && g_app.multi_turn_conversation_enabled && g_app.ws.is_connected)
+            if (g_app.state == kDeviceStateSpeaking &&
+                g_app.multi_turn_conversation_enabled &&
+                g_app.ws.is_connected)
             {
+                xz_audio_wait_downlink_idle(1200);
                 g_app.state = kDeviceStateListening;
-                if (!xz_start_mic_for_listening("sentence end timeout"))
+                if (!xz_start_mic_for_listening("sentence idle timeout"))
                 {
                     g_app.state = kDeviceStateIdle;
                     xiaozhi_ui_chat_status("   就绪");
@@ -632,25 +705,32 @@ void xz_event_thread_entry(void *param)
                     continue;
                 }
 
-                /* Try to send listen start */
-                if (ws_send_listen_start(&g_app.ws.clnt, g_app.ws.session_id, kListeningModeAutoStop))
+                if (ws_send_listen_start(&g_app.ws.clnt,
+                                         g_app.ws.session_id,
+                                         kListeningModeAutoStop))
                 {
                     xiaozhi_ui_chat_status("   聆听中");
                     xiaozhi_ui_chat_output("聆听中...");
-                    LOG_D("Listen start successful after sentence end timeout");
+                    LOG_D("Listen start successful after sentence idle timeout");
                 }
                 else
                 {
-                    LOG_W("Listen start failed after sentence end timeout");
-                    /* Reset state if failed */
+                    LOG_W("Listen start failed after sentence idle timeout");
                     g_app.state = kDeviceStateIdle;
                     xz_mic(0);
-                    xz_m33_wake_resume_listening("sentence timeout listen restart failed");
+                    xiaozhi_ui_chat_status("   就绪");
+                    xiaozhi_ui_chat_output("就绪");
+                    xz_m33_wake_resume_listening("sentence idle listen restart failed");
                 }
             }
             else if (!g_app.ws.is_connected)
             {
-                LOG_D("Skipping timeout restart - WebSocket disconnected");
+                LOG_D("Skipping sentence idle timeout - WebSocket disconnected");
+            }
+            else
+            {
+                LOG_D("Skipping sentence idle timeout - state=%d multi_turn=%d",
+                      g_app.state, g_app.multi_turn_conversation_enabled);
             }
         }
     }
@@ -1111,11 +1191,11 @@ void xz_ws_audio_init(void)
             g_app.tts_sentence_end_timer = rt_timer_create("tts_end_timer",
                                                            tts_sentence_end_timeout,
                                                            RT_NULL,
-                                                           rt_tick_from_millisecond(TTS_SENTENCE_TIMEOUT_MS),
+                                                           rt_tick_from_millisecond(TTS_SENTENCE_END_IDLE_MS),
                                                            RT_TIMER_FLAG_ONE_SHOT);
             if (g_app.tts_sentence_end_timer)
             {
-                LOG_D("Created TTS sentence end timer (%d ms)", TTS_SENTENCE_TIMEOUT_MS);
+                LOG_D("Created TTS sentence end timer (%d ms)", TTS_SENTENCE_END_IDLE_MS);
             }
             else
             {
@@ -1420,6 +1500,11 @@ void Message_handle(const uint8_t *data, uint16_t len)
         char *state = my_json_string(root, "state");
         if (strcmp(state, "start") == 0)
         {
+            if (g_app.tts_sentence_end_timer)
+            {
+                rt_timer_stop(g_app.tts_sentence_end_timer);
+            }
+
             if (g_app.state == kDeviceStateIdle || g_app.state == kDeviceStateListening)
             {
                 /* Ensure mic off before TTS starts */
@@ -1432,21 +1517,6 @@ void Message_handle(const uint8_t *data, uint16_t len)
                 xiaozhi_ui_chat_status("   说话中");
                 xz_speaker(1);
                 LOG_D("State transitioned to Speaking, microphone stopped\n");
-
-                /* Start fallback timeout in case sentence_end never arrives */
-                if (g_app.multi_turn_conversation_enabled && g_app.tts_sentence_end_timer)
-                {
-                    rt_timer_stop(g_app.tts_sentence_end_timer);
-                    rt_err_t start_ret = rt_timer_start(g_app.tts_sentence_end_timer);
-                    if (start_ret == RT_EOK)
-                    {
-                        LOG_D("Started TTS sentence end timer on TTS start (%d ms)", TTS_SENTENCE_TIMEOUT_MS);
-                    }
-                    else
-                    {
-                        LOG_W("Failed to start TTS sentence end timer on TTS start, start_ret=%d", start_ret);
-                    }
-                }
             }
             else
             {
@@ -1540,7 +1610,15 @@ void Message_handle(const uint8_t *data, uint16_t len)
         }
         else if (strcmp(state, "sentence_start") == 0)
         {
-            LOG_I("tts:%s", my_json_string(root, "text"));
+            char *tts_text = my_json_string(root, "text");
+
+            LOG_I("tts:%s", tts_text);
+            if (g_app.multi_turn_conversation_enabled &&
+                g_app.state == kDeviceStateSpeaking)
+            {
+                xz_restart_tts_idle_timer(xz_tts_timeout_from_text(tts_text),
+                                          "sentence_start");
+            }
             /* Voice-only: do not render long TTS text on LCD */
         }
         else if (strcmp(state, "sentence_end") == 0)
@@ -1548,44 +1626,12 @@ void Message_handle(const uint8_t *data, uint16_t len)
             /* sentence_end indicates the end of a sentence */
             LOG_D("TTS sentence ended");
 
-            /* For multi-turn conversation, start a timeout timer to restart listening after sentence end */
-            if (g_app.multi_turn_conversation_enabled && g_app.state == kDeviceStateSpeaking)
+            if (g_app.multi_turn_conversation_enabled &&
+                g_app.state == kDeviceStateSpeaking &&
+                g_app.tts_sentence_end_timer)
             {
-                /* Use the pre-created timer: stop then start to reset timeout */
-                if (g_app.tts_sentence_end_timer)
-                {
-                    rt_err_t stop_ret = rt_timer_stop(g_app.tts_sentence_end_timer);
-                    if (stop_ret != RT_EOK)
-                    {
-                        LOG_W("rt_timer_stop returned %d when resetting TTS timer", stop_ret);
-                    }
-                    rt_err_t start_ret = rt_timer_start(g_app.tts_sentence_end_timer);
-                    if (start_ret == RT_EOK)
-                    {
-                        LOG_D("Started TTS sentence end timer (%d ms), stop_ret=%d start_ret=%d", TTS_SENTENCE_TIMEOUT_MS, stop_ret, start_ret);
-                    }
-                    else
-                    {
-                        LOG_E("Failed to start existing TTS sentence end timer, start_ret=%d", start_ret);
-                    }
-                }
-                else
-                {
-                    /* Fallback: try to create and start the timer if it wasn't created earlier */
-                    g_app.tts_sentence_end_timer = rt_timer_create("tts_end_timer",
-                                                                   tts_sentence_end_timeout,
-                                                                   RT_NULL,
-                                                                   rt_tick_from_millisecond(TTS_SENTENCE_TIMEOUT_MS),
-                                                                   RT_TIMER_FLAG_ONE_SHOT);
-                    if (g_app.tts_sentence_end_timer && rt_timer_start(g_app.tts_sentence_end_timer) == RT_EOK)
-                    {
-                        LOG_D("Created and started fallback TTS sentence end timer (%d ms)", TTS_SENTENCE_TIMEOUT_MS);
-                    }
-                    else
-                    {
-                        LOG_E("Failed to create/start fallback TTS sentence end timer");
-                    }
-                }
+                xz_restart_tts_idle_timer(TTS_SENTENCE_END_IDLE_MS,
+                                          "sentence_end");
             }
         }
         else

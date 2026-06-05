@@ -24,9 +24,6 @@
 #define WP_MSG_SIZE (10)
 #define WP_THREAD_STATCK_SIZE (2048)
 #define WP_THREAD_PRIORITY (18)
-#define WP_SUPPORTED_SAMPLE_RATE (16000)
-#define WP_SUPPORTED_CHANNELS (1)
-#define WP_SUPPORTED_SAMPLE_BITS (16)
 
 enum MSG_TYPE
 {
@@ -267,38 +264,12 @@ static rt_err_t wavplayer_open(struct wavplayer *player)
 
     LOG_D("open wavplayer, device %s", PKG_WP_PLAY_DEVICE);
     /* read wavfile header information from file */
-    if (wavheader_read(&wav, player->fp) != 0)
-    {
-        LOG_E("invalid wav header: %s", player->uri);
-        result = -RT_ERROR;
-        goto __exit;
-    }
+    wavheader_read(&wav, player->fp);
 
     LOG_D("Information:");
     LOG_D("samplerate %d", wav.fmt_sample_rate);
     LOG_D("channels %d", wav.fmt_channels);
     LOG_D("sample bits width %d", wav.fmt_bit_per_sample);
-
-    if ((wav.fmt_compression_code != 1) ||
-        (wav.fmt_sample_rate != WP_SUPPORTED_SAMPLE_RATE) ||
-        (wav.fmt_channels != WP_SUPPORTED_CHANNELS) ||
-        (wav.fmt_bit_per_sample != WP_SUPPORTED_SAMPLE_BITS))
-    {
-        LOG_E("unsupported wav format: codec=%d rate=%d channels=%d bits=%d",
-              wav.fmt_compression_code,
-              wav.fmt_sample_rate,
-              wav.fmt_channels,
-              wav.fmt_bit_per_sample);
-        result = -RT_ERROR;
-        goto __exit;
-    }
-
-    if (fseek(player->fp, wav.data_offset, SEEK_SET) != 0)
-    {
-        LOG_E("seek wav data failed: %s", player->uri);
-        result = -RT_ERROR;
-        goto __exit;
-    }
 
     /* set sampletate,channels, samplebits */
     caps.main_type = AUDIO_TYPE_OUTPUT;
@@ -457,8 +428,8 @@ static void wavplayer_entry(void *parameter)
             case PLAYER_EVENT_NONE:
             {
                 /* read raw data from file stream */
-                size = fread(player.buffer, 1, WP_BUFFER_SIZE, player.fp);
-                if (size <= 0)
+                size = fread(player.buffer, WP_BUFFER_SIZE, 1, player.fp);
+                if (size != 1)
                 {
                     /* FILE END*/
                     player.state = PLAYER_STATE_STOPED;
@@ -466,7 +437,7 @@ static void wavplayer_entry(void *parameter)
                 else
                 {
                     /*witte data to sound device*/
-                    rt_device_write(player.device, 0, player.buffer, size);
+                    rt_device_write(player.device, 0, player.buffer, WP_BUFFER_SIZE);
                 }
                 break;
             }
