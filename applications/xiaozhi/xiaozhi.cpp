@@ -35,11 +35,12 @@
 #define TTS_STOP_DELAY_MS 500
 #define BUTTON_DEBOUNCE_MS 20
 #define WAKEWORD_INIT_FLAG_RESET 0
-#define TTS_SENTENCE_END_IDLE_MS 8000
-#define TTS_SENTENCE_START_BASE_MS 3500
-#define TTS_SENTENCE_START_PER_CHAR_MS 260
-#define TTS_SENTENCE_START_MIN_MS 8000
-#define TTS_SENTENCE_START_MAX_MS 30000
+#define TTS_SENTENCE_END_IDLE_MS 30000
+#define TTS_SENTENCE_END_FALLBACK_MS 8000
+#define TTS_MEDIA_SOFT_IDLE_MS 20000
+#define TTS_MEDIA_HARD_TIMEOUT_MS 120000
+#define TTS_STOP_DRAIN_TIMEOUT_MS 1500
+#define TTS_STOP_DRAIN_SETTLE_MS 80
 
 /* Global application state */
 xiaozhi_app_t g_app =
@@ -66,6 +67,10 @@ static rt_bool_t s_button_pressed = RT_FALSE;
 static rt_bool_t s_button_long_handled = RT_FALSE;
 static volatile rt_tick_t s_tts_last_activity_tick = 0;
 static volatile rt_uint32_t s_tts_idle_timeout_ms = TTS_SENTENCE_END_IDLE_MS;
+static volatile rt_bool_t s_tts_media_guard_enabled = RT_FALSE;
+static volatile rt_tick_t s_tts_media_guard_start_tick = 0;
+static volatile rt_bool_t s_tts_local_abort_active = RT_FALSE;
+static volatile rt_tick_t s_listen_start_tick = 0;
 
 #include "ui/xiaozhi_ui.h"
 #include "iot/iot_c_api.h"
@@ -298,44 +303,69 @@ static void tts_sentence_end_timeout(void *parameter)
     }
 }
 
-static rt_uint32_t xz_utf8_char_count(const char *text)
+static rt_uint32_t xz_elapsed_ms_since(rt_tick_t tick)
 {
-    rt_uint32_t count = 0;
-    const unsigned char *p = (const unsigned char *)text;
+    if (tick == 0)
+    {
+        return 0xFFFFFFFFU;
+    }
 
-    if (p == RT_NULL)
+    return (rt_tick_get() - tick) * 1000 / RT_TICK_PER_SECOND;
+}
+
+static rt_uint32_t xz_listen_elapsed_ms(void)
+{
+    if (s_listen_start_tick == 0)
     {
         return 0;
     }
 
-    while (*p)
-    {
-        if ((*p & 0xC0) != 0x80)
-        {
-            count++;
-        }
-        p++;
-    }
-
-    return count;
+    return xz_elapsed_ms_since(s_listen_start_tick);
 }
 
-static rt_uint32_t xz_tts_timeout_from_text(const char *text)
+static rt_bool_t xz_tts_text_is_music_hint(const char *text)
 {
-    rt_uint32_t char_count = xz_utf8_char_count(text);
-    rt_uint32_t timeout_ms = TTS_SENTENCE_START_BASE_MS +
-                             char_count * TTS_SENTENCE_START_PER_CHAR_MS;
-
-    if (timeout_ms < TTS_SENTENCE_START_MIN_MS)
+    if (text == RT_NULL)
     {
-        timeout_ms = TTS_SENTENCE_START_MIN_MS;
-    }
-    else if (timeout_ms > TTS_SENTENCE_START_MAX_MS)
-    {
-        timeout_ms = TTS_SENTENCE_START_MAX_MS;
+        return RT_FALSE;
     }
 
-    return timeout_ms;
+    if (strstr(text, "% play_music") != RT_NULL ||
+        strstr(text, "% search_music") != RT_NULL ||
+        strstr(text, "play_music") != RT_NULL ||
+        strstr(text, "search_music") != RT_NULL)
+    {
+        return RT_TRUE;
+    }
+
+    if (strstr(text, "《") != RT_NULL && strstr(text, "》") != RT_NULL)
+    {
+        return RT_TRUE;
+    }
+
+    return RT_FALSE;
+}
+
+static void xz_tts_media_guard_enter(const char *reason)
+{
+    if (!s_tts_media_guard_enabled)
+    {
+        s_tts_media_guard_start_tick = rt_tick_get();
+        LOG_I("TTS media guard enabled: %s", reason);
+    }
+
+    s_tts_media_guard_enabled = RT_TRUE;
+}
+
+static void xz_tts_media_guard_reset(const char *reason)
+{
+    if (s_tts_media_guard_enabled)
+    {
+        LOG_D("TTS media guard disabled: %s", reason);
+    }
+
+    s_tts_media_guard_enabled = RT_FALSE;
+    s_tts_media_guard_start_tick = 0;
 }
 
 static void xz_restart_tts_idle_timer(rt_uint32_t timeout_ms, const char *reason)
@@ -366,6 +396,41 @@ static void xz_restart_tts_idle_timer(rt_uint32_t timeout_ms, const char *reason
         LOG_W("Failed to start TTS idle timer (%u ms): %s ret=%d",
               timeout_ms, reason, ret);
     }
+}
+
+static rt_uint32_t xz_current_tts_fallback_ms(void)
+{
+    return s_tts_media_guard_enabled ? TTS_MEDIA_SOFT_IDLE_MS :
+           TTS_SENTENCE_END_IDLE_MS;
+}
+
+static void xz_stop_tts_idle_timer(const char *reason)
+{
+    if (g_app.tts_sentence_end_timer != RT_NULL)
+    {
+        rt_err_t ret = rt_timer_stop(g_app.tts_sentence_end_timer);
+        if (ret == RT_EOK)
+        {
+            LOG_D("Stopped TTS idle timer: %s", reason);
+        }
+    }
+}
+
+static void xz_abort_local_playback(const char *reason)
+{
+    LOG_I("Abort local playback: %s", reason);
+    s_tts_local_abort_active = RT_TRUE;
+    xz_stop_tts_idle_timer(reason);
+    s_tts_last_activity_tick = 0;
+    xz_tts_media_guard_reset(reason);
+    xz_speaker(0);
+    if (xz_mic_is_enabled())
+    {
+        xz_mic(0);
+    }
+    g_app.state = kDeviceStateIdle;
+    xiaozhi_ui_chat_status("   已停止");
+    xiaozhi_ui_chat_output("播放已停止");
 }
 
 /* TTS stop delayed restart work function */
@@ -585,8 +650,7 @@ static void xz_handle_button_short_press(void)
 
     if (g_app.state == kDeviceStateSpeaking)
     {
-        LOG_D("Speaking aborted by user\n");
-        xz_speaker(0);
+        xz_abort_local_playback("button short press");
     }
 
     if (g_app.state != kDeviceStateListening)
@@ -702,7 +766,7 @@ void xz_event_thread_entry(void *param)
 
         if (evt & TIMEOUT_EVENT)
         {
-            LOG_I("Processing TTS sentence idle timeout event");
+            LOG_I("Processing TTS fallback idle timeout event");
 
             if (g_app.state == kDeviceStateSpeaking &&
                 g_app.multi_turn_conversation_enabled &&
@@ -721,16 +785,44 @@ void xz_event_thread_entry(void *param)
                     continue;
                 }
 
+                if (s_tts_media_guard_enabled)
+                {
+                    rt_uint32_t media_elapsed_ms = xz_elapsed_ms_since(s_tts_media_guard_start_tick);
+                    rt_uint32_t idle_elapsed_ms = xz_elapsed_ms_since(s_tts_last_activity_tick);
+
+                    if (media_elapsed_ms < TTS_MEDIA_HARD_TIMEOUT_MS)
+                    {
+                        if (!xz_audio_wait_downlink_idle(1200))
+                        {
+                            LOG_D("TTS media downlink still busy, postpone listening restart");
+                            xz_restart_tts_idle_timer(xz_current_tts_fallback_ms(),
+                                                      "media downlink busy");
+                            continue;
+                        }
+
+                        LOG_D("TTS media guard soft idle, elapsed=%u ms idle=%u ms",
+                              (unsigned int)media_elapsed_ms,
+                              (unsigned int)idle_elapsed_ms);
+                    }
+                    else
+                    {
+                        LOG_W("TTS media guard hard timeout, elapsed=%u ms",
+                              (unsigned int)media_elapsed_ms);
+                    }
+
+                    xz_tts_media_guard_reset("media timeout");
+                }
+
                 if (!xz_audio_wait_downlink_idle(1200))
                 {
                     LOG_D("TTS downlink still busy, postpone listening restart");
-                    xz_restart_tts_idle_timer(TTS_SENTENCE_END_IDLE_MS,
+                    xz_restart_tts_idle_timer(xz_current_tts_fallback_ms(),
                                               "downlink busy");
                     continue;
                 }
 
                 g_app.state = kDeviceStateListening;
-                if (!xz_start_mic_for_listening("sentence idle timeout"))
+                if (!xz_start_mic_for_listening("tts fallback idle timeout"))
                 {
                     g_app.state = kDeviceStateIdle;
                     xiaozhi_ui_chat_status("   就绪");
@@ -744,11 +836,11 @@ void xz_event_thread_entry(void *param)
                 {
                     xiaozhi_ui_chat_status("   聆听中");
                     xiaozhi_ui_chat_output("聆听中...");
-                    LOG_D("Listen start successful after sentence idle timeout");
+                    LOG_D("Listen start successful after TTS fallback idle timeout");
                 }
                 else
                 {
-                    LOG_W("Listen start failed after sentence idle timeout");
+                    LOG_W("Listen start failed after TTS fallback idle timeout");
                     g_app.state = kDeviceStateIdle;
                     xz_mic(0);
                     xiaozhi_ui_chat_status("   就绪");
@@ -824,6 +916,7 @@ rt_bool_t ws_send_listen_start(void *ws, char *session_id, enum ListeningMode mo
                 {
                     /* Update state only on success, keep sync */
                     g_app.state = kDeviceStateListening;
+                    s_listen_start_tick = rt_tick_get();
                     LOG_D("State updated to Listening after successful send\n");
                     rt_mutex_release(g_app.ws.ws_write_mutex);
                     return RT_TRUE;
@@ -874,6 +967,7 @@ void ws_send_listen_stop(void *ws, char *session_id)
                 {
                     /* Update state only on success, keep sync */
                     g_app.state = kDeviceStateIdle;
+                    s_listen_start_tick = 0;
                     LOG_D("State updated to Idle after successful send\n");
 
                     /* Restart wake word detection after listen stop */
@@ -986,6 +1080,10 @@ err_t my_wsapp_fn(int code, char *buf, size_t len)
         }
         break;
     case WS_DISCONNECT:
+    {
+        enum DeviceState state_before_disconnect = g_app.state;
+        rt_uint32_t listen_elapsed_ms = xz_listen_elapsed_ms();
+
         // Get write lock to ensure no ongoing writes
         if (g_app.ws.ws_write_mutex)
         {
@@ -1042,9 +1140,12 @@ err_t my_wsapp_fn(int code, char *buf, size_t len)
         xiaozhi_ui_chat_status("   休眠中");
         xiaozhi_ui_chat_output("等待唤醒");
         xiaozhi_ui_update_emoji("sleepy");
-        LOG_I("WebSocket closed\n");
+        LOG_I("WebSocket closed, state=%d mic=%d listen_elapsed=%u ms\n",
+              state_before_disconnect, xz_mic_is_enabled(),
+              (unsigned int)listen_elapsed_ms);
         g_app.ws.is_connected = 0;
         g_app.state = kDeviceStateUnknown;
+        s_listen_start_tick = 0;
 
         /* Ensure wake word detection is running in sleep mode */
         if (!xz_wakeword_is_enabled())
@@ -1063,6 +1164,7 @@ err_t my_wsapp_fn(int code, char *buf, size_t len)
         /* Clear reconnect timestamp for immediate retry */
         g_app.last_reconnect_time = 0;
         break;
+    }
     case WS_TEXT:
         Message_handle((const uint8_t *)buf, len);
         break;
@@ -1511,6 +1613,10 @@ void Message_handle(const uint8_t *data, uint16_t len)
     }
     else if (strcmp(type, "goodbye") == 0)
     {
+        LOG_I("session ended, state=%d mic=%d listen_elapsed=%u ms\n",
+              g_app.state, xz_mic_is_enabled(),
+              (unsigned int)xz_listen_elapsed_ms());
+
         /* Ensure mic is closed when entering sleep */
         xz_mic(0);
         xiaozhi_ui_chat_status("   休眠中");
@@ -1521,6 +1627,7 @@ void Message_handle(const uint8_t *data, uint16_t len)
 
         /* Reset the initialization flag for next session */
         g_app.wakeword_initialized_session = 0;
+        s_listen_start_tick = 0;
         /* Keep wake word detection running in sleep mode for wake-up */
         if (!xz_wakeword_is_enabled())
         {
@@ -1532,10 +1639,24 @@ void Message_handle(const uint8_t *data, uint16_t len)
     else if (strcmp(type, "tts") == 0)
     {
         char *state = my_json_string(root, "state");
+        if (s_tts_local_abort_active && strcmp(state, "stop") != 0)
+        {
+            LOG_D("Ignore TTS %s after local playback abort", state);
+            cJSON_Delete(root);
+            return;
+        }
+
         if (strcmp(state, "start") == 0)
         {
+            rt_bool_t was_speaking = (g_app.state == kDeviceStateSpeaking);
+
+            if (!was_speaking)
+            {
+                xz_tts_media_guard_reset("tts start");
+            }
+
             s_tts_last_activity_tick = rt_tick_get();
-            s_tts_idle_timeout_ms = TTS_SENTENCE_START_MIN_MS;
+            s_tts_idle_timeout_ms = TTS_SENTENCE_END_IDLE_MS;
             if (g_app.tts_sentence_end_timer)
             {
                 rt_timer_stop(g_app.tts_sentence_end_timer);
@@ -1550,6 +1671,7 @@ void Message_handle(const uint8_t *data, uint16_t len)
                 }
 
                 g_app.state = kDeviceStateSpeaking;
+                s_listen_start_tick = 0;
                 xiaozhi_ui_chat_status("   说话中");
                 xz_speaker(1);
                 LOG_D("State transitioned to Speaking, microphone stopped\n");
@@ -1561,13 +1683,24 @@ void Message_handle(const uint8_t *data, uint16_t len)
         }
         else if (strcmp(state, "stop") == 0)
         {
-            /* Stop the sentence end timer if it's running */
-            if (g_app.tts_sentence_end_timer)
-            {
-                rt_timer_stop(g_app.tts_sentence_end_timer);
-                LOG_D("Stopped TTS sentence end timer on TTS stop");
-            }
+            rt_bool_t local_abort = s_tts_local_abort_active;
+            s_tts_local_abort_active = RT_FALSE;
+            xz_stop_tts_idle_timer("tts stop");
             s_tts_last_activity_tick = 0;
+            xz_tts_media_guard_reset("tts stop");
+
+            if (local_abort && (g_app.state == kDeviceStateListening || xz_mic_is_enabled()))
+            {
+                LOG_D("Ignore TTS stop side effects after local playback abort");
+                cJSON_Delete(root);
+                return;
+            }
+
+            rt_thread_mdelay(TTS_STOP_DRAIN_SETTLE_MS);
+            if (!xz_audio_wait_downlink_idle(TTS_STOP_DRAIN_TIMEOUT_MS))
+            {
+                LOG_W("TTS stop before downlink drained, closing speaker anyway");
+            }
 
             g_app.state = kDeviceStateIdle;
             xz_speaker(0);
@@ -1648,13 +1781,28 @@ void Message_handle(const uint8_t *data, uint16_t len)
         else if (strcmp(state, "sentence_start") == 0)
         {
             char *tts_text = my_json_string(root, "text");
+            rt_bool_t is_music_hint = xz_tts_text_is_music_hint(tts_text);
 
             LOG_I("tts:%s", tts_text);
+            if (is_music_hint)
+            {
+                xz_tts_media_guard_enter("music hint");
+            }
+
             if (g_app.multi_turn_conversation_enabled &&
                 g_app.state == kDeviceStateSpeaking)
             {
-                xz_restart_tts_idle_timer(xz_tts_timeout_from_text(tts_text),
-                                          "sentence_start");
+                if (s_tts_media_guard_enabled)
+                {
+                    xz_restart_tts_idle_timer(TTS_MEDIA_SOFT_IDLE_MS,
+                                              is_music_hint ? "media sentence_start" :
+                                              "media sentence activity");
+                }
+                else
+                {
+                    xz_restart_tts_idle_timer(TTS_SENTENCE_END_IDLE_MS,
+                                              "sentence_start fallback");
+                }
             }
             /* Voice-only: do not render long TTS text on LCD */
         }
@@ -1667,8 +1815,16 @@ void Message_handle(const uint8_t *data, uint16_t len)
                 g_app.state == kDeviceStateSpeaking &&
                 g_app.tts_sentence_end_timer)
             {
-                xz_restart_tts_idle_timer(TTS_SENTENCE_END_IDLE_MS,
-                                          "sentence_end");
+                if (s_tts_media_guard_enabled)
+                {
+                    xz_restart_tts_idle_timer(TTS_MEDIA_SOFT_IDLE_MS,
+                                              "media sentence_end");
+                }
+                else
+                {
+                    xz_restart_tts_idle_timer(TTS_SENTENCE_END_FALLBACK_MS,
+                                              "sentence_end fallback");
+                }
             }
         }
         else

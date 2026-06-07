@@ -177,10 +177,38 @@ void McpServer::AddCommonTools()
 
 void McpServer::SendText(const std::string &text)
 {
-    rt_kprintf("me send to websocket (MCP):\n");
-    rt_kprintf("[MCP] Current tools count: %d\n", tools_.size());
-    rt_kprintf("%s\n", text.c_str());  // 打印发送的内容
-    wsock_write(&g_app.ws.clnt, text.c_str(), text.length(), OPCODE_TEXT);
+    err_t result;
+
+    rt_kprintf("[MCP] send len=%u tools=%d\n",
+               (unsigned int)text.length(), (int)tools_.size());
+
+    if (!g_app.ws.is_connected || g_app.ws.ws_write_mutex == RT_NULL)
+    {
+        rt_kprintf("[MCP] websocket not ready, drop len=%u\n",
+                   (unsigned int)text.length());
+        return;
+    }
+
+    if (rt_mutex_take(g_app.ws.ws_write_mutex, RT_WAITING_NO) != RT_EOK)
+    {
+        rt_kprintf("[MCP] websocket write busy, drop len=%u\n",
+                   (unsigned int)text.length());
+        return;
+    }
+
+    if (!g_app.ws.is_connected)
+    {
+        rt_mutex_release(g_app.ws.ws_write_mutex);
+        rt_kprintf("[MCP] websocket disconnected before send, drop len=%u\n",
+                   (unsigned int)text.length());
+        return;
+    }
+
+    result = wsock_write(&g_app.ws.clnt, text.c_str(), text.length(), OPCODE_TEXT);
+    rt_kprintf("[MCP] wsock_write ret=%d len=%u\n",
+               result, (unsigned int)text.length());
+
+    rt_mutex_release(g_app.ws.ws_write_mutex);
 }
 void McpServer::SendmcpMessage(const std::string &payload)
 {
