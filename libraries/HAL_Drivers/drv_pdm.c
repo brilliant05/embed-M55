@@ -62,6 +62,10 @@ const cy_stc_sysint_t PDM_IRQ_cfg =
     .intrSrc = (IRQn_Type)CYBSP_PDM_CHANNEL_3_IRQ,
     .intrPriority = PDM_PCM_INTR_PRIORITY
 };
+
+static rt_bool_t s_pdm_prepared = RT_FALSE;
+static rt_bool_t s_pdm_irq_registered = RT_FALSE;
+
 static inline int32_t convert_pdm_pcm_gain_to_scale(int16_t gain_val);
 
 #define RX_FIFO_SIZE (MIC_RX_SAMPLES_COUNT*2)
@@ -157,8 +161,59 @@ cy_rslt_t pdm_mic_interface_deinit(void)
     return CY_RSLT_SUCCESS;
 }
 
+static rt_err_t app_pdm_pcm_prepare(void)
+{
+    if (s_pdm_prepared)
+    {
+        return RT_EOK;
+    }
+
+    NVIC_DisableIRQ(PDM_IRQ_cfg.intrSrc);
+    Cy_PDM_PCM_DeActivate_Channel(PDM0, LEFT_CH_INDEX);
+    Cy_PDM_PCM_DeActivate_Channel(PDM0, RIGHT_CH_INDEX);
+    Cy_PDM_PCM_Channel_ClearInterrupt(PDM0, RIGHT_CH_INDEX, CY_PDM_PCM_INTR_MASK);
+
+    Cy_PDM_PCM_Init(PDM0, &CYBSP_PDM_config);
+    Cy_PDM_PCM_Channel_Enable(PDM0, LEFT_CH_INDEX);
+    Cy_PDM_PCM_Channel_Enable(PDM0, RIGHT_CH_INDEX);
+    Cy_PDM_PCM_Channel_Init(PDM0, &LEFT_CH_CONFIG, (uint8_t)LEFT_CH_INDEX);
+    Cy_PDM_PCM_Channel_Init(PDM0, &RIGHT_CH_CONFIG, (uint8_t)RIGHT_CH_INDEX);
+
+    set_pdm_pcm_gain(mic_dev.volume);
+
+    Cy_PDM_PCM_Channel_ClearInterrupt(PDM0, RIGHT_CH_INDEX, CY_PDM_PCM_INTR_MASK);
+    Cy_PDM_PCM_Channel_SetInterruptMask(PDM0, RIGHT_CH_INDEX, CY_PDM_PCM_INTR_MASK);
+
+    if (!s_pdm_irq_registered)
+    {
+        if (CY_SYSINT_SUCCESS != Cy_SysInt_Init(&PDM_IRQ_cfg, &pdm_interrupt_handler))
+        {
+            LOG_D("PDM/PCM Initialization has failed! \r\n");
+            CY_ASSERT(0);
+            return -RT_ERROR;
+        }
+
+        s_pdm_irq_registered = RT_TRUE;
+    }
+
+    pdm_pcm_intr_cnt = 0;
+    ping_pong_local_pointer = RT_NULL;
+    ping_pong_buffer_pointer = RT_NULL;
+
+    NVIC_ClearPendingIRQ(PDM_IRQ_cfg.intrSrc);
+    NVIC_EnableIRQ(PDM_IRQ_cfg.intrSrc);
+    s_pdm_prepared = RT_TRUE;
+
+    return RT_EOK;
+}
+
 void app_pdm_pcm_activate(void)
 {
+    if (app_pdm_pcm_prepare() != RT_EOK)
+    {
+        return;
+    }
+
     /* Activate recording from channel after init Activate Channel */
     Cy_PDM_PCM_Activate_Channel(PDM0, LEFT_CH_INDEX);
     Cy_PDM_PCM_Activate_Channel(PDM0, RIGHT_CH_INDEX);
@@ -168,6 +223,16 @@ void app_pdm_pcm_deactivate(void)
 {
     Cy_PDM_PCM_DeActivate_Channel(PDM0, LEFT_CH_INDEX);
     Cy_PDM_PCM_DeActivate_Channel(PDM0, RIGHT_CH_INDEX);
+    Cy_PDM_PCM_Channel_SetInterruptMask(PDM0, RIGHT_CH_INDEX, 0);
+    Cy_PDM_PCM_Channel_ClearInterrupt(PDM0, RIGHT_CH_INDEX, CY_PDM_PCM_INTR_MASK);
+
+    NVIC_ClearPendingIRQ(PDM_IRQ_cfg.intrSrc);
+    NVIC_DisableIRQ(PDM_IRQ_cfg.intrSrc);
+
+    pdm_pcm_intr_cnt = 0;
+    ping_pong_local_pointer = RT_NULL;
+    ping_pong_buffer_pointer = RT_NULL;
+    s_pdm_prepared = RT_FALSE;
 }
 
 static inline int32_t convert_pdm_pcm_gain_to_scale(int16_t gain_val)
@@ -313,7 +378,10 @@ static rt_err_t mic_configure(struct rt_audio_device *audio, struct rt_audio_cap
         {
         case AUDIO_MIXER_VOLUME:
             mic_dev->volume = caps->udata.value;
-            set_pdm_pcm_gain(mic_dev->volume);
+            if (s_pdm_prepared)
+            {
+                set_pdm_pcm_gain(mic_dev->volume);
+            }
             LOG_D("Set volume: %d\r\n", mic_dev->volume);
             break;
         default:
@@ -332,34 +400,11 @@ static rt_err_t mic_configure(struct rt_audio_device *audio, struct rt_audio_cap
 
 static rt_err_t mic_init(struct rt_audio_device *audio)
 {
-    /* Initialize PDM/PCM block */
-    Cy_PDM_PCM_Init(PDM0, &CYBSP_PDM_config);
-
-    /* Enable PDM channel, we will activate channel for record later */
-    Cy_PDM_PCM_Channel_Enable(PDM0, LEFT_CH_INDEX);
-    Cy_PDM_PCM_Channel_Enable(PDM0, RIGHT_CH_INDEX);
-
-    /* Initialize PDM/PCM channel 0 -Left, 1 -Right */
-    Cy_PDM_PCM_Channel_Init(PDM0, &LEFT_CH_CONFIG, (uint8_t)LEFT_CH_INDEX);
-    Cy_PDM_PCM_Channel_Init(PDM0, &RIGHT_CH_CONFIG, (uint8_t)RIGHT_CH_INDEX);
-
-    /* Set the gain for both left and right channels. */
-    set_pdm_pcm_gain(mic_dev.volume);
-
-    /* As registred for right channel, clear and set maks for it. */
-    Cy_PDM_PCM_Channel_ClearInterrupt(PDM0, RIGHT_CH_INDEX, CY_PDM_PCM_INTR_MASK);
-    Cy_PDM_PCM_Channel_SetInterruptMask(PDM0, RIGHT_CH_INDEX, CY_PDM_PCM_INTR_MASK);
-
-    /* Register the PDM/PCM hardware block IRQ handler */
-    if (CY_SYSINT_SUCCESS != Cy_SysInt_Init(&PDM_IRQ_cfg, &pdm_interrupt_handler))
-    {
-        LOG_D("PDM/PCM Initialization has failed! \r\n");
-        CY_ASSERT(0);
-    }
-
-    LOG_D("PDM/PCM Initialization Successful \r\n");
-    NVIC_ClearPendingIRQ(PDM_IRQ_cfg.intrSrc);
-    NVIC_EnableIRQ(PDM_IRQ_cfg.intrSrc);
+    s_pdm_prepared = RT_FALSE;
+    pdm_pcm_intr_cnt = 0;
+    ping_pong_local_pointer = RT_NULL;
+    ping_pong_buffer_pointer = RT_NULL;
+    LOG_D("PDM/PCM device initialized, hardware prepare deferred \r\n");
 
     return RT_EOK;
 }

@@ -35,7 +35,7 @@
 #define TTS_STOP_DELAY_MS 500
 #define BUTTON_DEBOUNCE_MS 20
 #define WAKEWORD_INIT_FLAG_RESET 0
-#define TTS_SENTENCE_END_IDLE_MS 2500
+#define TTS_SENTENCE_END_IDLE_MS 8000
 #define TTS_SENTENCE_START_BASE_MS 3500
 #define TTS_SENTENCE_START_PER_CHAR_MS 260
 #define TTS_SENTENCE_START_MIN_MS 8000
@@ -64,6 +64,8 @@ xiaozhi_app_t g_app =
 static rt_timer_t s_button_long_timer = RT_NULL;
 static rt_bool_t s_button_pressed = RT_FALSE;
 static rt_bool_t s_button_long_handled = RT_FALSE;
+static volatile rt_tick_t s_tts_last_activity_tick = 0;
+static volatile rt_uint32_t s_tts_idle_timeout_ms = TTS_SENTENCE_END_IDLE_MS;
 
 #include "ui/xiaozhi_ui.h"
 #include "iot/iot_c_api.h"
@@ -99,20 +101,23 @@ static void xz_wait_wake_sound_idle(const char *reason)
     }
 }
 
-static void xz_m33_wake_pause_listening(const char *reason)
+static rt_bool_t xz_m33_wake_pause_listening(const char *reason)
 {
 #ifdef BSP_USING_IPC
     int ret = xz_m33_wake_ipc_pause();
     if (ret == RT_EOK)
     {
         LOG_D("M33 wake listener paused: %s", reason);
+        return RT_TRUE;
     }
     else
     {
         LOG_W("M33 wake pause failed (%d): %s", ret, reason);
+        return RT_FALSE;
     }
 #else
     (void)reason;
+    return RT_TRUE;
 #endif
 }
 
@@ -141,8 +146,10 @@ static rt_bool_t xz_start_mic_for_listening(const char *reason)
 {
     xz_speaker(0);
     xz_audio_wait_downlink_idle(500);
-    xz_m33_wake_pause_listening(reason);
-    rt_thread_mdelay(80);
+    if (!xz_m33_wake_pause_listening(reason))
+    {
+        rt_thread_mdelay(120);
+    }
     xz_wait_wake_sound_idle(reason);
     xz_mic(1);
 
@@ -164,6 +171,8 @@ void xz_wakeword_detected_callback(const char *wake_word, float confidence)
     /* Update UI to show wake word detection */
     xiaozhi_ui_chat_status("   唤醒");
     xiaozhi_ui_chat_output("我在，请说...");
+
+    (void)xz_m33_wake_pause_listening("wake sound");
 
     /* Play wake sound */
     xz_play_wake_sound();
@@ -339,6 +348,8 @@ static void xz_restart_tts_idle_timer(rt_uint32_t timeout_ms, const char *reason
         return;
     }
 
+    s_tts_last_activity_tick = rt_tick_get();
+    s_tts_idle_timeout_ms = timeout_ms;
     timeout_tick = rt_tick_from_millisecond(timeout_ms);
     rt_timer_stop(g_app.tts_sentence_end_timer);
     rt_timer_control(g_app.tts_sentence_end_timer,
@@ -585,6 +596,8 @@ static void xz_handle_button_short_press(void)
         g_app.pending_listen_start = RT_FALSE;
         g_app.pending_play_wake_sound = RT_FALSE;
 
+        (void)xz_m33_wake_pause_listening("button wake sound");
+
         xz_play_wake_sound();
 
         xiaozhi_ui_chat_status("   聆听中");
@@ -695,7 +708,27 @@ void xz_event_thread_entry(void *param)
                 g_app.multi_turn_conversation_enabled &&
                 g_app.ws.is_connected)
             {
-                xz_audio_wait_downlink_idle(1200);
+                rt_tick_t elapsed_tick = rt_tick_get() - s_tts_last_activity_tick;
+                rt_tick_t timeout_tick = rt_tick_from_millisecond(s_tts_idle_timeout_ms);
+
+                if (s_tts_last_activity_tick != 0 && elapsed_tick < timeout_tick)
+                {
+                    LOG_D("Ignoring stale TTS idle timeout, elapsed=%u ms expected=%u ms",
+                          (unsigned int)(elapsed_tick * 1000 / RT_TICK_PER_SECOND),
+                          (unsigned int)s_tts_idle_timeout_ms);
+                    xz_restart_tts_idle_timer(s_tts_idle_timeout_ms,
+                                              "stale idle event");
+                    continue;
+                }
+
+                if (!xz_audio_wait_downlink_idle(1200))
+                {
+                    LOG_D("TTS downlink still busy, postpone listening restart");
+                    xz_restart_tts_idle_timer(TTS_SENTENCE_END_IDLE_MS,
+                                              "downlink busy");
+                    continue;
+                }
+
                 g_app.state = kDeviceStateListening;
                 if (!xz_start_mic_for_listening("sentence idle timeout"))
                 {
@@ -1437,6 +1470,7 @@ void Message_handle(const uint8_t *data, uint16_t len)
 
             if (g_app.pending_play_wake_sound)
             {
+                (void)xz_m33_wake_pause_listening("pending wake sound");
                 xz_play_wake_sound();
             }
             g_app.pending_play_wake_sound = RT_FALSE;
@@ -1500,6 +1534,8 @@ void Message_handle(const uint8_t *data, uint16_t len)
         char *state = my_json_string(root, "state");
         if (strcmp(state, "start") == 0)
         {
+            s_tts_last_activity_tick = rt_tick_get();
+            s_tts_idle_timeout_ms = TTS_SENTENCE_START_MIN_MS;
             if (g_app.tts_sentence_end_timer)
             {
                 rt_timer_stop(g_app.tts_sentence_end_timer);
@@ -1531,6 +1567,7 @@ void Message_handle(const uint8_t *data, uint16_t len)
                 rt_timer_stop(g_app.tts_sentence_end_timer);
                 LOG_D("Stopped TTS sentence end timer on TTS stop");
             }
+            s_tts_last_activity_tick = 0;
 
             g_app.state = kDeviceStateIdle;
             xz_speaker(0);

@@ -592,14 +592,14 @@ void xz_audio_diag_note_binary_busy(void)
     s_binary_busy++;
 }
 
-void xz_audio_wait_downlink_idle(rt_uint32_t timeout_ms)
+rt_bool_t xz_audio_wait_downlink_idle(rt_uint32_t timeout_ms)
 {
     xz_audio_t *thiz = &xz_audio;
     rt_tick_t deadline = rt_tick_get() + rt_tick_from_millisecond(timeout_ms);
 
     if (!thiz->inited)
     {
-        return;
+        return RT_TRUE;
     }
 
     while ((rt_int32_t)(deadline - rt_tick_get()) > 0)
@@ -614,13 +614,14 @@ void xz_audio_wait_downlink_idle(rt_uint32_t timeout_ms)
 
         if (!has_busy)
         {
-            return;
+            return RT_TRUE;
         }
 
         rt_thread_mdelay(10);
     }
 
     LOG_W("downlink still busy after %u ms", timeout_ms);
+    return RT_FALSE;
 }
 
 static void xz_audio_diag(int argc, char **argv)
