@@ -356,7 +356,8 @@ static int scene_snapshot_upload_frame(const uint8_t *frame,
                                        rt_size_t frame_len,
                                        uint16_t width,
                                        uint16_t height,
-                                       const char *query_text)
+                                       const char *query_text,
+                                       const char *command_id)
 {
     struct webclient_session *session;
     char url[SCENE_SNAPSHOT_URL_LEN];
@@ -387,7 +388,8 @@ static int scene_snapshot_upload_frame(const uint8_t *frame,
 
     body_len = frame_len + SCENE_SNAPSHOT_MULTIPART_EXTRA +
                rt_strlen(device_code) +
-               rt_strlen(query_text ? query_text : "");
+               rt_strlen(query_text ? query_text : "") +
+               rt_strlen(command_id ? command_id : "");
     body = (char *)rt_malloc(body_len);
     if (body == RT_NULL)
     {
@@ -404,6 +406,10 @@ static int scene_snapshot_upload_frame(const uint8_t *frame,
                                                             boundary,
                                                             "queryText",
                                                             query_text ? query_text : "describe current environment") : ret;
+    if ((ret == RT_EOK) && (command_id != RT_NULL) && (command_id[0] != '\0'))
+    {
+        ret = scene_snapshot_append_text_part(body, body_len, &offset, boundary, "commandId", command_id);
+    }
     ret = (ret == RT_EOK) ? scene_snapshot_append_fmt(body,
                                                        body_len,
                                                        &offset,
@@ -536,7 +542,8 @@ static int scene_snapshot_execute_command(const scene_snapshot_command_t *comman
                                           frame_len,
                                           width,
                                           height,
-                                          command->query_text);
+                                          command->query_text,
+                                          command->command_id);
     }
 
     if (frame != RT_NULL)
@@ -546,9 +553,13 @@ static int scene_snapshot_execute_command(const scene_snapshot_command_t *comman
 
     rt_mutex_release(s_snapshot_lock);
 
-    (void)scene_snapshot_report_command_result(command->command_id,
-                                               ret == RT_EOK ? RT_TRUE : RT_FALSE,
-                                               ret == RT_EOK ? RT_NULL : "snapshot capture or upload failed");
+    if (ret != RT_EOK)
+    {
+        (void)scene_snapshot_report_command_result(command->command_id,
+                                                   RT_FALSE,
+                                                   "snapshot capture or upload failed");
+    }
+
     return ret;
 }
 
@@ -580,7 +591,8 @@ int scene_snapshot_capture_and_upload(const char *query_text)
                                           frame_len,
                                           width,
                                           height,
-                                          command.query_text);
+                                          command.query_text,
+                                          RT_NULL);
     }
     if (frame != RT_NULL)
     {
