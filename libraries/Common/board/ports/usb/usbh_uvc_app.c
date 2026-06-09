@@ -78,6 +78,7 @@ static struct usbh_videoframe frame_pool[UVC_FRAME_BUF_COUNT];
 #define UVC_FRAME_STACK_SECTION      __attribute__((section(".cy_socmem_data")))
 
 static volatile uint8_t uvc_app_running;
+static volatile rt_bool_t uvc_ai_enabled = RT_TRUE;
 static volatile uint32_t g_uvc_display_fps;
 static volatile uint32_t g_uvc_display_drop_count;
 static struct rt_thread uvc_frame_tcb;
@@ -89,6 +90,21 @@ static rt_bool_t uvc_fps_thread_active;
 static volatile rt_bool_t uvc_stop_busy;
 static rt_sem_t uvc_fps_stopped;
 static rt_sem_t uvc_frame_stopped;
+
+typedef struct
+{
+    rt_bool_t pending;
+    uint8_t *buffer;
+    rt_size_t buffer_len;
+    rt_size_t captured_len;
+    uint16_t width;
+    uint16_t height;
+    int result;
+} uvc_snapshot_request_t;
+
+static rt_mutex_t uvc_snapshot_lock;
+static rt_sem_t uvc_snapshot_done;
+static uvc_snapshot_request_t uvc_snapshot_request;
 
 /*
  * Static threads must NOT call rt_thread_detach after exit: idle already runs
@@ -246,6 +262,100 @@ static void uvc_frame_keep_latest(struct usbh_videoframe **frame)
     *frame = latest;
 }
 
+static int uvc_snapshot_sync_init(void)
+{
+    if (uvc_snapshot_lock == RT_NULL)
+    {
+        uvc_snapshot_lock = rt_mutex_create("uvc_snap", RT_IPC_FLAG_FIFO);
+        if (uvc_snapshot_lock == RT_NULL)
+        {
+            return -RT_ENOMEM;
+        }
+    }
+
+    if (uvc_snapshot_done == RT_NULL)
+    {
+        uvc_snapshot_done = rt_sem_create("uvc_snap", 0, RT_IPC_FLAG_FIFO);
+        if (uvc_snapshot_done == RT_NULL)
+        {
+            return -RT_ENOMEM;
+        }
+    }
+
+    return RT_EOK;
+}
+
+static void uvc_snapshot_drain_done(void)
+{
+    if (uvc_snapshot_done == RT_NULL)
+    {
+        return;
+    }
+
+    while (rt_sem_take(uvc_snapshot_done, 0) == RT_EOK)
+    {
+        continue;
+    }
+}
+
+static void uvc_snapshot_try_capture(struct usbh_videoframe *frame, uint16_t width, uint16_t height)
+{
+    if ((uvc_snapshot_lock == RT_NULL) || (uvc_snapshot_done == RT_NULL) ||
+        (frame == RT_NULL))
+    {
+        return;
+    }
+
+    rt_mutex_take(uvc_snapshot_lock, RT_WAITING_FOREVER);
+    if (!uvc_snapshot_request.pending)
+    {
+        rt_mutex_release(uvc_snapshot_lock);
+        return;
+    }
+
+    if ((frame->frame_format != USBH_VIDEO_FORMAT_UNCOMPRESSED) ||
+        (frame->frame_buf == RT_NULL) ||
+        (frame->frame_size == 0U))
+    {
+        rt_mutex_release(uvc_snapshot_lock);
+        return;
+    }
+
+    if (frame->frame_size > uvc_snapshot_request.buffer_len)
+    {
+        uvc_snapshot_request.result = -RT_ENOMEM;
+    }
+    else
+    {
+        memcpy(uvc_snapshot_request.buffer, frame->frame_buf, frame->frame_size);
+        uvc_snapshot_request.captured_len = frame->frame_size;
+        uvc_snapshot_request.width = width;
+        uvc_snapshot_request.height = height;
+        uvc_snapshot_request.result = RT_EOK;
+    }
+
+    uvc_snapshot_request.pending = RT_FALSE;
+    rt_sem_release(uvc_snapshot_done);
+    rt_mutex_release(uvc_snapshot_lock);
+}
+
+static void uvc_snapshot_abort_pending(int result)
+{
+    if ((uvc_snapshot_lock == RT_NULL) || (uvc_snapshot_done == RT_NULL))
+    {
+        return;
+    }
+
+    rt_mutex_take(uvc_snapshot_lock, RT_WAITING_FOREVER);
+    if (uvc_snapshot_request.pending)
+    {
+        uvc_snapshot_request.pending = RT_FALSE;
+        uvc_snapshot_request.result = result;
+        rt_sem_release(uvc_snapshot_done);
+    }
+    rt_mutex_release(uvc_snapshot_lock);
+}
+
 static void uvc_fps_thread_entry(void *arg)
 {
     while (uvc_app_running)
@@ -280,7 +390,10 @@ static void uvc_frame_thread_entry(void *arg)
 
     /* initialise display output */
     uvc_display_init();
-    (void)uvc_ai_app_start(uvc_cam_w, uvc_cam_h);
+    if (uvc_ai_enabled)
+    {
+        (void)uvc_ai_app_start(uvc_cam_w, uvc_cam_h);
+    }
 
     while (uvc_app_running)
     {
@@ -323,12 +436,22 @@ static void uvc_frame_thread_entry(void *arg)
                           stream_h ? stream_h : uvc_cam_h);
         uvc_display_fps_record();
 
-        uvc_ai_app_process_frame(frame);
+        uvc_snapshot_try_capture(frame,
+                                 stream_w ? stream_w : uvc_cam_w,
+                                 stream_h ? stream_h : uvc_cam_h);
+
+        if (uvc_ai_enabled)
+        {
+            uvc_ai_app_process_frame(frame);
+        }
 
         usbh_video_stream_enqueue(frame);
     }
 
-    uvc_ai_app_stop();
+    if (uvc_ai_enabled)
+    {
+        uvc_ai_app_stop();
+    }
     if (uvc_frame_stopped != RT_NULL)
     {
         rt_sem_release(uvc_frame_stopped);
@@ -342,7 +465,7 @@ rt_bool_t uvc_app_is_running(void)
     return uvc_app_running ? RT_TRUE : RT_FALSE;
 }
 
-int uvc_app_start(uint8_t fmt, uint16_t w, uint16_t h)
+static int uvc_app_start_internal(uint8_t fmt, uint16_t w, uint16_t h, rt_bool_t enable_ai)
 {
     uint32_t frame_bufsize = UVC_FRAME_BUF_SIZE;
     int ret;
@@ -373,7 +496,11 @@ int uvc_app_start(uint8_t fmt, uint16_t w, uint16_t h)
         return -RT_EBUSY;
     }
 
-    uvc_ai_app_enforce_mode(&fmt, &w, &h);
+    uvc_ai_enabled = enable_ai;
+    if (uvc_ai_enabled)
+    {
+        uvc_ai_app_enforce_mode(&fmt, &w, &h);
+    }
 
     USB_LOG_INFO("UVC start: %ux%u format=%s\r\n", w, h,
                  fmt == USBH_VIDEO_FORMAT_MJPEG ? "mjpeg" : "yuyv");
@@ -488,6 +615,87 @@ int uvc_app_start(uint8_t fmt, uint16_t w, uint16_t h)
     return 0;
 }
 
+int uvc_app_start(uint8_t fmt, uint16_t w, uint16_t h)
+{
+    return uvc_app_start_internal(fmt, w, h, RT_TRUE);
+}
+
+int uvc_app_start_capture_only(uint8_t fmt, uint16_t w, uint16_t h)
+{
+    return uvc_app_start_internal(fmt, w, h, RT_FALSE);
+}
+
+int uvc_app_capture_yuyv(uint8_t *buffer,
+                         rt_size_t buffer_len,
+                         rt_size_t *captured_len,
+                         uint16_t *width,
+                         uint16_t *height,
+                         rt_int32_t timeout_ms)
+{
+    rt_tick_t timeout;
+    int result;
+
+    if ((buffer == RT_NULL) || (buffer_len == 0U))
+    {
+        return -RT_EINVAL;
+    }
+
+    if (!uvc_app_running)
+    {
+        return -RT_EBUSY;
+    }
+
+    result = uvc_snapshot_sync_init();
+    if (result != RT_EOK)
+    {
+        return result;
+    }
+
+    uvc_snapshot_drain_done();
+
+    rt_mutex_take(uvc_snapshot_lock, RT_WAITING_FOREVER);
+    if (uvc_snapshot_request.pending)
+    {
+        rt_mutex_release(uvc_snapshot_lock);
+        return -RT_EBUSY;
+    }
+
+    memset(&uvc_snapshot_request, 0, sizeof(uvc_snapshot_request));
+    uvc_snapshot_request.pending = RT_TRUE;
+    uvc_snapshot_request.buffer = buffer;
+    uvc_snapshot_request.buffer_len = buffer_len;
+    uvc_snapshot_request.result = -RT_ETIMEOUT;
+    rt_mutex_release(uvc_snapshot_lock);
+
+    timeout = rt_tick_from_millisecond(timeout_ms > 0 ? timeout_ms : 5000);
+    if (rt_sem_take(uvc_snapshot_done, timeout) != RT_EOK)
+    {
+        uvc_snapshot_abort_pending(-RT_ETIMEOUT);
+        return -RT_ETIMEOUT;
+    }
+
+    rt_mutex_take(uvc_snapshot_lock, RT_WAITING_FOREVER);
+    result = uvc_snapshot_request.result;
+    if (result == RT_EOK)
+    {
+        if (captured_len != RT_NULL)
+        {
+            *captured_len = uvc_snapshot_request.captured_len;
+        }
+        if (width != RT_NULL)
+        {
+            *width = uvc_snapshot_request.width;
+        }
+        if (height != RT_NULL)
+        {
+            *height = uvc_snapshot_request.height;
+        }
+    }
+    rt_mutex_release(uvc_snapshot_lock);
+
+    return result;
+}
+
 int uvc_app_stop(void)
 {
     rt_bool_t frame_done = RT_TRUE;
@@ -505,6 +713,7 @@ int uvc_app_stop(void)
 
     uvc_stop_busy = RT_TRUE;
     uvc_app_running = 0;
+    uvc_snapshot_abort_pending(-RT_ERROR);
     usbh_video_stream_stop();
 
     if (uvc_frame_thread_active && (uvc_frame_stopped != RT_NULL))
@@ -556,6 +765,7 @@ int uvc_app_stop(void)
     }
 
     uvc_stop_busy = RT_FALSE;
+    uvc_ai_enabled = RT_TRUE;
     USB_LOG_INFO("UVC stopped\r\n");
     return 0;
 }

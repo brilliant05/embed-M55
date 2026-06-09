@@ -483,6 +483,103 @@ int device_status_reporter_build_notification_url(char *buffer, rt_size_t buffer
     return RT_EOK;
 }
 
+static int device_status_reporter_build_device_api_url(char *buffer,
+                                                       rt_size_t buffer_len,
+                                                       const char *device_path,
+                                                       const char *legacy_device_path)
+{
+    const char *marker;
+    const char *path;
+    rt_size_t prefix_len;
+    int written;
+
+    if ((buffer == RT_NULL) || (buffer_len == 0) || (device_path == RT_NULL) ||
+        (legacy_device_path == RT_NULL))
+    {
+        return -RT_EINVAL;
+    }
+
+    buffer[0] = '\0';
+    if (s_report_url[0] == '\0')
+    {
+        return -RT_EEMPTY;
+    }
+
+    marker = rt_strstr(s_report_url, "/device/status/report");
+    path = device_path;
+    if (marker == RT_NULL)
+    {
+        marker = rt_strstr(s_report_url, "/status/report");
+        path = legacy_device_path;
+    }
+    if (marker == RT_NULL)
+    {
+        return -RT_ERROR;
+    }
+
+    prefix_len = (rt_size_t)(marker - s_report_url);
+    written = rt_snprintf(buffer, buffer_len, "%.*s%s",
+                          (int)prefix_len,
+                          s_report_url,
+                          path);
+    if ((written < 0) || ((rt_size_t)written >= buffer_len))
+    {
+        buffer[0] = '\0';
+        return -RT_ENOMEM;
+    }
+
+    return RT_EOK;
+}
+
+int device_status_reporter_build_command_poll_url(char *buffer, rt_size_t buffer_len)
+{
+    char base_url[DEVICE_STATUS_REPORT_URL_LEN];
+    const char *device_code;
+    int ret;
+    int written;
+
+    if ((buffer == RT_NULL) || (buffer_len == 0))
+    {
+        return -RT_EINVAL;
+    }
+    buffer[0] = '\0';
+
+    ret = device_status_reporter_build_device_api_url(base_url,
+                                                      sizeof(base_url),
+                                                      "/device/command/poll",
+                                                      "/command/poll");
+    if (ret != RT_EOK)
+    {
+        return ret;
+    }
+
+    device_code = device_status_get_code();
+    written = rt_snprintf(buffer, buffer_len, "%s?deviceCode=%s", base_url, device_code);
+    if ((written < 0) || ((rt_size_t)written >= buffer_len))
+    {
+        buffer[0] = '\0';
+        return -RT_ENOMEM;
+    }
+
+    return RT_EOK;
+}
+
+int device_status_reporter_build_command_result_url(char *buffer, rt_size_t buffer_len)
+{
+    return device_status_reporter_build_device_api_url(buffer,
+                                                       buffer_len,
+                                                       "/device/command/result",
+                                                       "/command/result");
+}
+
+int device_status_reporter_build_scene_snapshot_url(char *buffer, rt_size_t buffer_len)
+{
+    return device_status_reporter_build_device_api_url(buffer,
+                                                       buffer_len,
+                                                       "/device/vision/snapshot",
+                                                       "/vision/snapshot");
+}
+
 static void device_status_report_thread(void *parameter)
 {
     (void)parameter;

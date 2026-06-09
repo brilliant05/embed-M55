@@ -28,6 +28,12 @@ extern "C" {
 int uvc_app_start(uint8_t fmt, uint16_t width, uint16_t height);
 
 /**
+ * @brief Start UVC host stream for frame capture only.
+ * @return 0 on success, negative on error
+ */
+int uvc_app_start_capture_only(uint8_t fmt, uint16_t width, uint16_t height);
+
+/**
  * @brief Stop UVC stream and AI pipeline.
  * @return 0 on success
  */
@@ -37,6 +43,17 @@ int uvc_app_stop(void);
  * @brief Query whether UVC consumer threads are active.
  */
 rt_bool_t uvc_app_is_running(void);
+
+/**
+ * @brief Capture the next YUYV frame from the active stream.
+ * @return 0 on success, negative on error
+ */
+int uvc_app_capture_yuyv(uint8_t *buffer,
+                         rt_size_t buffer_len,
+                         rt_size_t *captured_len,
+                         uint16_t *width,
+                         uint16_t *height,
+                         rt_int32_t timeout_ms);
 
 /**
  * @brief Reset per-session UVC display flags (clear letterbox / LVGL overlap).

@@ -10,6 +10,7 @@ path += [cwd + '/ui', cwd + '/webnet', cwd + '/iot', cwd + '/mcp']
 # Add edge-impulse directory for wake word detection
 path += [cwd + '/../../edge-impulse']
 path += [cwd + '/../uvc_ai']
+path += [cwd + '/../../libraries/Common/board/ports/usb']
 
 src = Glob('*.c') + Glob('*.cpp')
 

@@ -26,6 +26,9 @@ const char *device_status_reporter_get_device_code(void);
 int device_status_reporter_build_profile_url(char *buffer, rt_size_t buffer_len);
 int device_status_reporter_build_event_url(char *buffer, rt_size_t buffer_len);
 int device_status_reporter_build_notification_url(char *buffer, rt_size_t buffer_len);
+int device_status_reporter_build_command_poll_url(char *buffer, rt_size_t buffer_len);
+int device_status_reporter_build_command_result_url(char *buffer, rt_size_t buffer_len);
+int device_status_reporter_build_scene_snapshot_url(char *buffer, rt_size_t buffer_len);
 
 #ifdef __cplusplus
 }
