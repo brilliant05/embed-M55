@@ -120,6 +120,11 @@ rt_err_t xiaozhi_ui_set_camera_preview_sync(rt_bool_t preview_on, rt_int32_t tim
  */
 void xiaozhi_ui_show_sos(const char *name, const char *phone);
 
+/**
+ * @brief Hide the local SOS overlay and restore normal XiaoZhi screen.
+ */
+void xiaozhi_ui_hide_sos(void);
+
 /* Legacy API Compatibility - Keep for backward compatibility */
 
 /**

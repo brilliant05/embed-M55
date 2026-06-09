@@ -62,7 +62,8 @@ typedef enum
     UI_CMD_UPDATE_BATTERY,
     UI_CMD_UPDATE_CHARGE_STATUS,
     UI_CMD_SET_CAMERA_PREVIEW,
-    UI_CMD_SHOW_SOS
+    UI_CMD_SHOW_SOS,
+    UI_CMD_HIDE_SOS
     /* UI_CMD_UPDATE_BLE_STATUS - Bluetooth not used */
 } ui_cmd_t;
 
@@ -116,6 +117,11 @@ static lv_obj_t *s_main_container;
 static lv_obj_t *s_header_row;
 static lv_obj_t *s_img_container;
 static lv_obj_t *s_text_container;
+static lv_obj_t *s_sos_overlay;
+static lv_obj_t *s_sos_title;
+static lv_obj_t *s_sos_message;
+static lv_obj_t *s_sos_profile;
+static lv_obj_t *s_sos_hint;
 static rt_bool_t s_camera_preview_on;
 static struct rt_semaphore s_camera_preview_done;
 static volatile rt_bool_t s_camera_preview_sync_wait;
@@ -221,6 +227,64 @@ static void switch_cont_anim(bool hidden)
     lv_anim_set_duration(&a, 200);
     lv_anim_set_exec_cb(&a, (lv_anim_exec_xcb_t)lv_obj_set_y);
     lv_anim_start(&a);
+}
+
+static void ui_create_sos_overlay(lv_obj_t *screen, lv_coord_t scr_width, lv_coord_t scr_height)
+{
+    lv_obj_t *panel;
+
+    s_sos_overlay = lv_obj_create(screen);
+    lv_obj_remove_flag(s_sos_overlay, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(s_sos_overlay, scr_width, scr_height);
+    lv_obj_set_style_bg_color(s_sos_overlay, lv_color_hex(0x160404), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_opa(s_sos_overlay, LV_OPA_COVER, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_width(s_sos_overlay, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_pad_all(s_sos_overlay, SCALE_DPX(22), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_add_flag(s_sos_overlay, LV_OBJ_FLAG_HIDDEN);
+
+    panel = lv_obj_create(s_sos_overlay);
+    lv_obj_remove_flag(panel, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(panel, LV_PCT(88), LV_PCT(76));
+    lv_obj_center(panel);
+    lv_obj_set_style_bg_color(panel, lv_color_hex(0x2b0808), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_opa(panel, LV_OPA_COVER, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_width(panel, 3, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_color(panel, lv_color_hex(0xff5757), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_radius(panel, SCALE_DPX(18), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_pad_all(panel, SCALE_DPX(24), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_flex_flow(panel, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(panel, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    s_sos_title = lv_label_create(panel);
+    lv_obj_add_style(s_sos_title, &s_style_30, 0);
+    lv_label_set_text(s_sos_title, "SOS 求助");
+    lv_obj_set_width(s_sos_title, LV_PCT(100));
+    lv_obj_set_style_text_color(s_sos_title, lv_color_hex(0xffffff), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_align(s_sos_title, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+
+    s_sos_message = lv_label_create(panel);
+    lv_obj_add_style(s_sos_message, &s_style_24, 0);
+    lv_label_set_text(s_sos_message, "我需要帮助");
+    lv_obj_set_width(s_sos_message, LV_PCT(100));
+    lv_obj_set_style_text_color(s_sos_message, lv_color_hex(0xffffff), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_align(s_sos_message, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_margin_top(s_sos_message, SCALE_DPX(18), LV_PART_MAIN | LV_STATE_DEFAULT);
+
+    s_sos_profile = lv_label_create(panel);
+    lv_obj_add_style(s_sos_profile, &s_style_20, 0);
+    lv_label_set_long_mode(s_sos_profile, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(s_sos_profile, LV_PCT(100));
+    lv_obj_set_style_text_color(s_sos_profile, lv_color_hex(0xffdada), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_align(s_sos_profile, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_margin_top(s_sos_profile, SCALE_DPX(24), LV_PART_MAIN | LV_STATE_DEFAULT);
+
+    s_sos_hint = lv_label_create(panel);
+    lv_obj_add_style(s_sos_hint, &s_style_20, 0);
+    lv_label_set_text(s_sos_hint, "KEY 2s / 取消求助 / 停止求助");
+    lv_obj_set_width(s_sos_hint, LV_PCT(100));
+    lv_obj_set_style_text_color(s_sos_hint, lv_color_hex(0xffb3b3), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_text_align(s_sos_hint, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_margin_top(s_sos_hint, SCALE_DPX(22), LV_PART_MAIN | LV_STATE_DEFAULT);
 }
 
 /**
@@ -360,6 +424,8 @@ static rt_err_t ui_objects_init(void)
     lv_obj_add_style(s_label_adc, &s_style_30, 0);
     lv_obj_set_style_text_color(s_label_adc, lv_color_hex(0x333333), LV_PART_MAIN | LV_STATE_DEFAULT); /* Dark gray for better contrast */
     lv_obj_align(s_label_adc, LV_ALIGN_TOP_RIGHT, -SCALE_DPX(20), SCALE_DPX(20));
+
+    ui_create_sos_overlay(screen, scr_width, scr_height);
 
     return RT_EOK;
 }
@@ -519,21 +585,23 @@ static void ui_apply_sos(const char *data)
 
     ui_apply_camera_preview(RT_FALSE);
 
-    if (s_label_status)
+    if (s_sos_profile)
     {
-        lv_label_set_text(s_label_status, "SOS 求助");
+        lv_label_set_text_fmt(s_sos_profile, "姓名:%s\n紧急电话:%s", name, phone);
     }
-    if (s_label_output)
+    if (s_sos_overlay)
     {
-        lv_label_set_text(s_label_output, "我需要帮助");
+        lv_obj_clear_flag(s_sos_overlay, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(s_sos_overlay);
     }
-    if (s_label_info)
+}
+
+static void ui_hide_sos(void)
+{
+    if (s_sos_overlay)
     {
-        lv_label_set_text_fmt(s_label_info, "姓名:%s\n紧急电话:%s", name, phone);
+        lv_obj_add_flag(s_sos_overlay, LV_OBJ_FLAG_HIDDEN);
     }
-#ifdef LX_LITEGFX_VGLITE_ENABLE
-    ui_show_emoji(11);
-#endif
 }
 
 /**
@@ -630,6 +698,10 @@ static void ui_process_message(const ui_msg_t *msg)
 
     case UI_CMD_SHOW_SOS:
         ui_apply_sos(msg->data);
+        break;
+
+    case UI_CMD_HIDE_SOS:
+        ui_hide_sos();
         break;
 
     /* UI_CMD_UPDATE_BLE_STATUS - Bluetooth not used */
@@ -864,6 +936,11 @@ void xiaozhi_ui_show_sos(const char *name, const char *phone)
                 (name != RT_NULL && name[0] != '\0') ? name : "未配置",
                 (phone != RT_NULL && phone[0] != '\0') ? phone : "未配置");
     ui_send_message(UI_CMD_SHOW_SOS, data, "未配置\n未配置");
+}
+
+void xiaozhi_ui_hide_sos(void)
+{
+    ui_send_message(UI_CMD_HIDE_SOS, RT_NULL, RT_NULL);
 }
 
 /*****************************************************************************
