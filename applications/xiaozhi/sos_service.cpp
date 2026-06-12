@@ -40,6 +40,7 @@
 #define SOS_EVENT_REPORT_COOLDOWN_MS 30000
 #define SOS_PROFILE_RETRY_INTERVAL_MS 30000
 #define SOS_PROFILE_FETCH_INTERVAL_MS 300000
+#define SOS_AUTO_HIDE_MS 30000
 
 extern xiaozhi_app_t g_app;
 
@@ -48,6 +49,7 @@ static rt_bool_t s_sos_active = RT_FALSE;
 static char s_sos_name[SOS_NAME_LEN] = "未配置";
 static char s_sos_phone[SOS_PHONE_LEN] = "未配置";
 static rt_thread_t s_profile_thread = RT_NULL;
+static rt_timer_t s_sos_auto_hide_timer = RT_NULL;
 static rt_tick_t s_last_event_report_tick = 0;
 
 typedef struct
@@ -72,24 +74,10 @@ static const char *sos_trigger_to_string(sos_trigger_t trigger)
     }
 }
 
-static rt_bool_t sos_text_has_any(const char *text, const char *const *keys, rt_size_t count)
+static void sos_auto_hide_timeout(void *parameter)
 {
-    rt_size_t i;
-
-    if (text == RT_NULL)
-    {
-        return RT_FALSE;
-    }
-
-    for (i = 0; i < count; i++)
-    {
-        if ((keys[i] != RT_NULL) && (rt_strstr(text, keys[i]) != RT_NULL))
-        {
-            return RT_TRUE;
-        }
-    }
-
-    return RT_FALSE;
+    (void)parameter;
+    (void)sos_service_cancel();
 }
 
 static rt_bool_t sos_is_printable_ascii(const char *text)
@@ -495,6 +483,19 @@ int sos_service_init(void)
         }
     }
 
+    if (s_sos_auto_hide_timer == RT_NULL)
+    {
+        s_sos_auto_hide_timer = rt_timer_create("sos_hide",
+                                                sos_auto_hide_timeout,
+                                                RT_NULL,
+                                                rt_tick_from_millisecond(SOS_AUTO_HIDE_MS),
+                                                RT_TIMER_FLAG_ONE_SHOT | RT_TIMER_FLAG_SOFT_TIMER);
+        if (s_sos_auto_hide_timer == RT_NULL)
+        {
+            LOG_W("create sos auto hide timer failed");
+        }
+    }
+
     LOG_I("sos service ready");
     return RT_EOK;
 }
@@ -520,6 +521,11 @@ int sos_service_trigger(sos_trigger_t trigger)
     sos_stop_audio_interaction();
     sos_stop_camera_preview();
     xiaozhi_ui_show_sos(name, phone);
+    if (s_sos_auto_hide_timer != RT_NULL)
+    {
+        rt_timer_stop(s_sos_auto_hide_timer);
+        rt_timer_start(s_sos_auto_hide_timer);
+    }
     sos_report_event_async(trigger, name, phone);
     sos_play_alert_sound();
 
@@ -539,6 +545,11 @@ int sos_service_cancel(void)
     }
 
     LOG_I("SOS canceled");
+    if (s_sos_auto_hide_timer != RT_NULL)
+    {
+        rt_timer_stop(s_sos_auto_hide_timer);
+    }
+    xiaozhi_ui_hide_sos();
     xiaozhi_ui_clear_info();
     xiaozhi_ui_chat_status((char *)"   就绪");
     xiaozhi_ui_chat_output((char *)"就绪");
@@ -560,40 +571,6 @@ rt_bool_t sos_service_is_active(void)
     }
 
     return active;
-}
-
-rt_bool_t sos_service_handle_voice_text(const char *text)
-{
-    static const char *const trigger_keys[] =
-    {
-        "紧急求助",
-        "求助",
-        "救命",
-        "帮帮我",
-        "需要帮助",
-        "我需要帮助",
-    };
-    static const char *const cancel_keys[] =
-    {
-        "取消求助",
-        "解除求助",
-        "停止求助",
-        "关闭求助",
-    };
-
-    if (sos_text_has_any(text, cancel_keys, sizeof(cancel_keys) / sizeof(cancel_keys[0])))
-    {
-        (void)sos_service_cancel();
-        return RT_TRUE;
-    }
-
-    if (sos_text_has_any(text, trigger_keys, sizeof(trigger_keys) / sizeof(trigger_keys[0])))
-    {
-        (void)sos_service_trigger(SOS_TRIGGER_VOICE_COMMAND);
-        return RT_TRUE;
-    }
-
-    return RT_FALSE;
 }
 
 void sos_service_set_profile(const char *name, const char *phone)

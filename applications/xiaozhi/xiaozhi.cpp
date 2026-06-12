@@ -11,7 +11,6 @@
 
 #include "xiaozhi.h"
 #include "sos_service.h"
-#include "guardian_notification_service.h"
 #include "wake_word/xiaozhi_wakeword.h"
 #include <lwip/apps/websocket_client.h>
 #include <cJSON.h>
@@ -35,10 +34,11 @@
 #define TTS_STOP_DELAY_MS 500
 #define BUTTON_DEBOUNCE_MS 20
 #define WAKEWORD_INIT_FLAG_RESET 0
-#define TTS_SENTENCE_END_IDLE_MS 30000
-#define TTS_SENTENCE_END_FALLBACK_MS 8000
-#define TTS_MEDIA_SOFT_IDLE_MS 60000
-#define TTS_MEDIA_HARD_TIMEOUT_MS 240000
+#define TTS_SENTENCE_END_IDLE_MS 6000
+#define TTS_SENTENCE_END_FALLBACK_MS 4000
+#define TTS_QUESTION_FALLBACK_MS 3000
+#define TTS_MEDIA_SOFT_IDLE_MS 15000
+#define TTS_MEDIA_HARD_TIMEOUT_MS 120000
 #define TTS_STOP_DRAIN_TIMEOUT_MS 1500
 #define TTS_STOP_DRAIN_SETTLE_MS 80
 
@@ -70,6 +70,7 @@ static volatile rt_uint32_t s_tts_idle_timeout_ms = TTS_SENTENCE_END_IDLE_MS;
 static volatile rt_bool_t s_tts_media_guard_enabled = RT_FALSE;
 static volatile rt_tick_t s_tts_media_guard_start_tick = 0;
 static volatile rt_bool_t s_tts_local_abort_active = RT_FALSE;
+static volatile rt_bool_t s_tts_last_sentence_prompt = RT_FALSE;
 static volatile rt_tick_t s_listen_start_tick = 0;
 
 #include "ui/xiaozhi_ui.h"
@@ -346,6 +347,34 @@ static rt_bool_t xz_tts_text_is_music_hint(const char *text)
     return RT_FALSE;
 }
 
+static rt_bool_t xz_tts_text_is_user_prompt(const char *text)
+{
+    if (text == RT_NULL)
+    {
+        return RT_FALSE;
+    }
+
+    return (strstr(text, "?") != RT_NULL) ||
+           (strstr(text, "？") != RT_NULL) ||
+           (strstr(text, "想听什么") != RT_NULL) ||
+           (strstr(text, "要不要") != RT_NULL) ||
+           (strstr(text, "需要我") != RT_NULL) ||
+           (strstr(text, "可以吗") != RT_NULL);
+}
+
+static rt_bool_t xz_tts_text_is_media_finish(const char *text)
+{
+    if (text == RT_NULL)
+    {
+        return RT_FALSE;
+    }
+
+    return (strstr(text, "希望你喜欢") != RT_NULL) ||
+           (strstr(text, "放完") != RT_NULL) ||
+           (strstr(text, "播放结束") != RT_NULL) ||
+           (strstr(text, "听完") != RT_NULL);
+}
+
 static void xz_tts_media_guard_enter(const char *reason)
 {
     if (!s_tts_media_guard_enabled)
@@ -401,7 +430,7 @@ static void xz_restart_tts_idle_timer(rt_uint32_t timeout_ms, const char *reason
 static rt_uint32_t xz_current_tts_fallback_ms(void)
 {
     return s_tts_media_guard_enabled ? TTS_MEDIA_SOFT_IDLE_MS :
-           TTS_SENTENCE_END_IDLE_MS;
+           TTS_SENTENCE_END_FALLBACK_MS;
 }
 
 static void xz_stop_tts_idle_timer(const char *reason)
@@ -422,6 +451,7 @@ static void xz_abort_local_playback(const char *reason)
     s_tts_local_abort_active = RT_TRUE;
     xz_stop_tts_idle_timer(reason);
     s_tts_last_activity_tick = 0;
+    s_tts_last_sentence_prompt = RT_FALSE;
     xz_tts_media_guard_reset(reason);
     xz_speaker(0);
     if (xz_mic_is_enabled())
@@ -628,6 +658,12 @@ static void xz_button_long_press_timeout(void *parameter)
 
 static void xz_handle_button_short_press(void)
 {
+    if (sos_service_is_active())
+    {
+        (void)sos_service_cancel();
+        return;
+    }
+
     if (!g_app.ws.is_connected)
     {
         g_app.pending_listen_start = RT_TRUE;
@@ -800,12 +836,9 @@ void xz_event_thread_entry(void *param)
                             continue;
                         }
 
-                        LOG_D("TTS media guard soft idle, elapsed=%u ms idle=%u ms",
+                        LOG_D("TTS media guard idle, elapsed=%u ms idle=%u ms",
                               (unsigned int)media_elapsed_ms,
                               (unsigned int)idle_elapsed_ms);
-                        xz_restart_tts_idle_timer(TTS_MEDIA_SOFT_IDLE_MS,
-                                                  "media soft idle");
-                        continue;
                     }
                     else
                     {
@@ -1660,6 +1693,7 @@ void Message_handle(const uint8_t *data, uint16_t len)
 
             s_tts_last_activity_tick = rt_tick_get();
             s_tts_idle_timeout_ms = TTS_SENTENCE_END_IDLE_MS;
+            s_tts_last_sentence_prompt = RT_FALSE;
             if (g_app.tts_sentence_end_timer)
             {
                 rt_timer_stop(g_app.tts_sentence_end_timer);
@@ -1687,14 +1721,23 @@ void Message_handle(const uint8_t *data, uint16_t len)
         else if (strcmp(state, "stop") == 0)
         {
             rt_bool_t local_abort = s_tts_local_abort_active;
+            rt_bool_t was_speaking = (g_app.state == kDeviceStateSpeaking);
             s_tts_local_abort_active = RT_FALSE;
             xz_stop_tts_idle_timer("tts stop");
             s_tts_last_activity_tick = 0;
+            s_tts_last_sentence_prompt = RT_FALSE;
             xz_tts_media_guard_reset("tts stop");
 
             if (local_abort && (g_app.state == kDeviceStateListening || xz_mic_is_enabled()))
             {
                 LOG_D("Ignore TTS stop side effects after local playback abort");
+                cJSON_Delete(root);
+                return;
+            }
+
+            if (!was_speaking)
+            {
+                LOG_D("Ignore duplicate TTS stop, state=%d", g_app.state);
                 cJSON_Delete(root);
                 return;
             }
@@ -1785,9 +1828,16 @@ void Message_handle(const uint8_t *data, uint16_t len)
         {
             char *tts_text = my_json_string(root, "text");
             rt_bool_t is_music_hint = xz_tts_text_is_music_hint(tts_text);
+            rt_bool_t is_prompt = xz_tts_text_is_user_prompt(tts_text);
+            rt_bool_t is_media_finish = xz_tts_text_is_media_finish(tts_text);
 
             LOG_I("tts:%s", tts_text);
-            if (is_music_hint)
+            s_tts_last_sentence_prompt = is_prompt;
+            if (is_media_finish)
+            {
+                xz_tts_media_guard_reset("media finish sentence");
+            }
+            else if (is_music_hint)
             {
                 xz_tts_media_guard_enter("music hint");
             }
@@ -1803,7 +1853,9 @@ void Message_handle(const uint8_t *data, uint16_t len)
                 }
                 else
                 {
-                    xz_restart_tts_idle_timer(TTS_SENTENCE_END_IDLE_MS,
+                    xz_restart_tts_idle_timer(is_prompt ? TTS_QUESTION_FALLBACK_MS :
+                                              TTS_SENTENCE_END_IDLE_MS,
+                                              is_prompt ? "prompt sentence_start fallback" :
                                               "sentence_start fallback");
                 }
             }
@@ -1825,7 +1877,11 @@ void Message_handle(const uint8_t *data, uint16_t len)
                 }
                 else
                 {
-                    xz_restart_tts_idle_timer(TTS_SENTENCE_END_FALLBACK_MS,
+                    xz_restart_tts_idle_timer(s_tts_last_sentence_prompt ?
+                                              TTS_QUESTION_FALLBACK_MS :
+                                              TTS_SENTENCE_END_FALLBACK_MS,
+                                              s_tts_last_sentence_prompt ?
+                                              "prompt sentence_end fallback" :
                                               "sentence_end fallback");
                 }
             }
@@ -1850,16 +1906,8 @@ void Message_handle(const uint8_t *data, uint16_t len)
             const char *stt_text = text_item->valuestring;
 
             LOG_I("stt:%s", stt_text);
-            if (sos_service_handle_voice_text(stt_text))
-            {
-                LOG_I("sos: handled voice command locally");
-            }
-            else if (guardian_notification_handle_voice_text(stt_text, g_app.ws.session_id))
-            {
-                LOG_I("guardian: handled voice command locally");
-            }
 #ifdef BSP_USING_DEEPCRAFT_AI
-            else if (vision_service_handle_voice_text(stt_text))
+            if (vision_service_handle_voice_text(stt_text))
             {
                 LOG_I("vision: handled voice command locally");
             }

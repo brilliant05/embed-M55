@@ -28,7 +28,6 @@ int sos_service_init(void);
 int sos_service_trigger(sos_trigger_t trigger);
 int sos_service_cancel(void);
 rt_bool_t sos_service_is_active(void);
-rt_bool_t sos_service_handle_voice_text(const char *text);
 void sos_service_set_profile(const char *name, const char *phone);
 void sos_service_get_profile(char *name, rt_size_t name_len, char *phone, rt_size_t phone_len);
 int sos_service_fetch_profile(void);
