@@ -42,6 +42,7 @@
 #define TTS_STOP_DRAIN_TIMEOUT_MS 1500
 #define TTS_STOP_DRAIN_SETTLE_MS 80
 #define SOS_SHORT_CANCEL_GUARD_MS 1500
+#define BUTTON_DOUBLE_CLICK_MS 500
 
 /* Global application state */
 xiaozhi_app_t g_app =
@@ -64,8 +65,10 @@ xiaozhi_app_t g_app =
         .pending_play_wake_sound = RT_FALSE};
 
 static rt_timer_t s_button_long_timer = RT_NULL;
+static rt_timer_t s_button_click_timer = RT_NULL;
 static rt_bool_t s_button_pressed = RT_FALSE;
 static rt_bool_t s_button_long_handled = RT_FALSE;
+static rt_uint8_t s_button_click_count = 0;
 static volatile rt_tick_t s_tts_last_activity_tick = 0;
 static volatile rt_uint32_t s_tts_idle_timeout_ms = TTS_SENTENCE_END_IDLE_MS;
 static volatile rt_bool_t s_tts_media_guard_enabled = RT_FALSE;
@@ -658,6 +661,108 @@ static void xz_button_long_press_timeout(void *parameter)
     }
 }
 
+static void xz_button_single_click_timeout(void *parameter)
+{
+    (void)parameter;
+
+    if (g_app.button_event != RT_NULL)
+    {
+        rt_event_send(g_app.button_event, BUTTON_EVENT_SINGLE_CLICK_TIMEOUT);
+    }
+}
+
+static void xz_stop_listening_for_local_action(const char *reason)
+{
+    char message[256];
+
+    if ((g_app.state != kDeviceStateListening) && !xz_mic_is_enabled())
+    {
+        return;
+    }
+
+    if (xz_mic_is_enabled())
+    {
+        xz_mic(0);
+    }
+
+    if (g_app.ws.is_connected && g_app.ws.ws_write_mutex)
+    {
+        rt_snprintf(message,
+                    sizeof(message),
+                    "{\"session_id\":\"%s\",\"type\":\"listen\",\"state\":\"stop\"}",
+                    g_app.ws.session_id);
+
+        if (rt_mutex_take(g_app.ws.ws_write_mutex, rt_tick_from_millisecond(100)) == RT_EOK)
+        {
+            if (g_app.ws.is_connected)
+            {
+                err_t result = wsock_write((wsock_state_t *)&g_app.ws.clnt,
+                                           message,
+                                           strlen(message),
+                                           OPCODE_TEXT);
+                LOG_D("local action listen stop result=%d: %s", result, reason);
+            }
+            rt_mutex_release(g_app.ws.ws_write_mutex);
+        }
+        else
+        {
+            LOG_W("listen stop mutex busy for local action: %s", reason);
+        }
+    }
+
+    g_app.state = kDeviceStateIdle;
+    s_listen_start_tick = 0;
+}
+
+static void xz_handle_button_double_click(void)
+{
+#ifdef BSP_USING_DEEPCRAFT_AI
+    int ret;
+
+    if (sos_service_is_active())
+    {
+        (void)sos_service_cancel();
+        return;
+    }
+
+    g_app.pending_listen_start = RT_FALSE;
+    g_app.pending_play_wake_sound = RT_FALSE;
+
+    if (vision_service_camera_enabled())
+    {
+        ret = vision_service_stop_camera_sync();
+        LOG_I("button double click: stop camera ret=%d", ret);
+        xiaozhi_ui_chat_status("   就绪");
+        if (ret == RT_EOK)
+        {
+            xiaozhi_ui_chat_output("VISION OFF");
+        }
+        else
+        {
+            xiaozhi_ui_chat_output("VISION FAIL");
+        }
+        return;
+    }
+
+    xz_stop_listening_for_local_action("button double click vision");
+
+    ret = vision_service_start_camera_sync();
+    LOG_I("button double click: start camera ret=%d", ret);
+    xiaozhi_ui_chat_status("   VISION");
+    if (ret == RT_EOK)
+    {
+        xiaozhi_ui_chat_output("VISION ON");
+    }
+    else
+    {
+        xiaozhi_ui_chat_output("VISION FAIL");
+    }
+#else
+    xiaozhi_ui_chat_status("   就绪");
+    xiaozhi_ui_chat_output("VISION N/A");
+#endif
+}
+
 static void xz_handle_button_short_press(void)
 {
     if (sos_service_is_active())
@@ -765,7 +870,9 @@ void xz_event_thread_entry(void *param)
     while (1)
     {
         rt_event_recv(g_app.button_event,
-                      BUTTON_EVENT_PRESSED | BUTTON_EVENT_RELEASED | BUTTON_EVENT_LONG_PRESS | TIMEOUT_EVENT,
+                      BUTTON_EVENT_PRESSED | BUTTON_EVENT_RELEASED |
+                      BUTTON_EVENT_LONG_PRESS | BUTTON_EVENT_SINGLE_CLICK_TIMEOUT |
+                      TIMEOUT_EVENT,
                       RT_EVENT_FLAG_OR | RT_EVENT_FLAG_CLEAR,
                       RT_WAITING_FOREVER, &evt);
 
@@ -788,6 +895,11 @@ void xz_event_thread_entry(void *param)
             if (s_button_pressed && !s_button_long_handled)
             {
                 s_button_long_handled = RT_TRUE;
+                s_button_click_count = 0;
+                if (s_button_click_timer != RT_NULL)
+                {
+                    rt_timer_stop(s_button_click_timer);
+                }
                 g_app.pending_listen_start = RT_FALSE;
                 g_app.pending_play_wake_sound = RT_FALSE;
                 s_sos_last_trigger_tick = rt_tick_get();
@@ -804,10 +916,48 @@ void xz_event_thread_entry(void *param)
 
             if (s_button_pressed && !s_button_long_handled)
             {
-                xz_handle_button_short_press();
+                if (s_button_click_count < 2)
+                {
+                    s_button_click_count++;
+                }
+
+                LOG_D("button click count=%u", (unsigned)s_button_click_count);
+
+                if (s_button_click_count >= 2)
+                {
+                    s_button_click_count = 0;
+                    if (s_button_click_timer != RT_NULL)
+                    {
+                        rt_timer_stop(s_button_click_timer);
+                    }
+                    xz_handle_button_double_click();
+                }
+                else if (s_button_click_timer != RT_NULL)
+                {
+                    rt_timer_stop(s_button_click_timer);
+                    rt_timer_start(s_button_click_timer);
+                }
             }
 
             s_button_pressed = RT_FALSE;
+        }
+
+        if (evt & BUTTON_EVENT_SINGLE_CLICK_TIMEOUT)
+        {
+            if ((s_button_click_count > 0) && !s_button_pressed)
+            {
+                rt_uint8_t click_count = s_button_click_count;
+
+                s_button_click_count = 0;
+                if (click_count >= 2)
+                {
+                    xz_handle_button_double_click();
+                }
+                else
+                {
+                    xz_handle_button_short_press();
+                }
+            }
         }
 
         if (evt & TIMEOUT_EVENT)
@@ -920,6 +1070,13 @@ void xz_button_init(void)
                                           rt_tick_from_millisecond(BUTTON_LONG_PRESS_MS),
                                           RT_TIMER_FLAG_ONE_SHOT);
     RT_ASSERT(s_button_long_timer != RT_NULL);
+
+    s_button_click_timer = rt_timer_create("btn_click",
+                                           xz_button_single_click_timeout,
+                                           RT_NULL,
+                                           rt_tick_from_millisecond(BUTTON_DOUBLE_CLICK_MS),
+                                           RT_TIMER_FLAG_ONE_SHOT);
+    RT_ASSERT(s_button_click_timer != RT_NULL);
 
     rt_pin_attach_irq(BUTTON_PIN, PIN_IRQ_MODE_RISING_FALLING,
                       xz_button_callback, NULL);
@@ -1916,12 +2073,6 @@ void Message_handle(const uint8_t *data, uint16_t len)
             const char *stt_text = text_item->valuestring;
 
             LOG_I("stt:%s", stt_text);
-#ifdef BSP_USING_DEEPCRAFT_AI
-            if (vision_service_handle_voice_text(stt_text))
-            {
-                LOG_I("vision: handled voice command locally");
-            }
-#endif
         }
     }
     else if (strcmp(type, "iot") == 0)

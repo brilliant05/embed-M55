@@ -42,6 +42,7 @@ extern "C" {
 #define BUTTON_EVENT_RELEASED   (1 << 4)
 #define TIMEOUT_EVENT           (1 << 5)
 #define BUTTON_EVENT_LONG_PRESS (1 << 6)
+#define BUTTON_EVENT_SINGLE_CLICK_TIMEOUT (1 << 7)
 
 #define MIC_EVENT_OPEN          (1 << 0)
 #define MIC_EVENT_CLOSE         (1 << 1)
