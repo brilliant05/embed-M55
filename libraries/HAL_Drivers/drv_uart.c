@@ -10,9 +10,15 @@
 
 #include <rtthread.h>
 #include "drv_uart.h"
+#include "board.h"
 
 #include "uart_config.h"
 #include "cy_scb_uart.h"
+
+#ifdef BSP_USING_UART2
+static mtb_hal_uart_t uart2_hal_obj;
+static cy_stc_scb_uart_context_t uart2_context;
+#endif
 
 enum
 {
@@ -184,20 +190,40 @@ static rt_err_t ifx_configure(struct rt_serial_device *serial, struct serial_con
 
     cy_rslt_t result;
 
+    m55_boot_trace_stage(0x328);
+
+    if ((uart->config->uart_obj == RT_NULL) || (uart->config->uart_context == RT_NULL))
+    {
+        m55_boot_trace_data(5, 0xE001U);
+        return -RT_ERROR;
+    }
+
     /* Initialize retarget-io to use the debug UART port */
     result = Cy_SCB_UART_Init(uart->config->usart_x, uart->config->uart_config, uart->config->uart_context);
+    m55_boot_trace_data(5, (uint32_t)result);
+    if (result != CY_RSLT_SUCCESS)
+    {
+        return -RT_ERROR;
+    }
 
     Cy_SCB_UART_Enable(uart->config->usart_x);
 
-    result = mtb_hal_uart_setup(uart->config->uart_obj, uart->config->hal_uart_configurator, uart->config->uart_context, NULL);
-
-    if (result == CY_RSLT_SUCCESS)
+    result = mtb_hal_uart_setup(uart->config->uart_obj, uart->config->hal_uart_configurator,
+                                uart->config->uart_context, RT_NULL);
+    m55_boot_trace_data(6, (uint32_t)result);
+    if (result != CY_RSLT_SUCCESS)
     {
-        result = mtb_hal_uart_set_baud(uart->config->uart_obj, cfg->baud_rate, uart->config->actualbaud);
+        return -RT_ERROR;
     }
 
-    RT_ASSERT(result == RT_EOK);
+    result = mtb_hal_uart_set_baud(uart->config->uart_obj, cfg->baud_rate, uart->config->actualbaud);
+    m55_boot_trace_data(7, (uint32_t)result);
+    if (result != CY_RSLT_SUCCESS)
+    {
+        return -RT_ERROR;
+    }
 
+    m55_boot_trace_stage(0x329);
     return RT_EOK;
 }
 
@@ -292,10 +318,24 @@ void rt_hw_uart_init(void)
         uart_obj[index].serial.ops = &_uart_ops;
         uart_obj[index].serial.config = serial_config;
 
-        uart_obj[index].config->uart_obj = rt_malloc(sizeof(mtb_hal_uart_t));
-        uart_obj[index].config->uart_context = rt_malloc(sizeof(cy_stc_scb_uart_context_t));
+#ifdef BSP_USING_UART2
+        if (index == UART2_INDEX)
+        {
+            uart_obj[index].config->uart_obj = &uart2_hal_obj;
+            uart_obj[index].config->uart_context = &uart2_context;
+        }
+        else
+#endif
+        {
+            uart_obj[index].config->uart_obj = rt_malloc(sizeof(mtb_hal_uart_t));
+            uart_obj[index].config->uart_context = rt_malloc(sizeof(cy_stc_scb_uart_context_t));
+        }
 
-        RT_ASSERT(uart_obj[index].config->uart_obj != RT_NULL);
+        if ((uart_obj[index].config->uart_obj == RT_NULL) ||
+            (uart_obj[index].config->uart_context == RT_NULL))
+        {
+            continue;
+        }
         /* register uart device */
         result = rt_hw_serial_register(&uart_obj[index].serial,
                                        uart_obj[index].config->name,

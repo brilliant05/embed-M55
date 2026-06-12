@@ -9,6 +9,7 @@
  */
 
 #include "drv_common.h"
+#include "board.h"
 
 #ifdef RT_USING_SERIAL
     #include "drv_uart.h"
@@ -93,11 +94,13 @@ rt_weak void rt_hw_board_init()
 
     /* systick init */
     rt_hw_systick_init();
+    m55_boot_trace_stage(0x30);
 
     /* heap initialization */
 #if defined(RT_USING_HEAP)
     rt_system_heap_init((void *)HEAP_BEGIN, (void *)HEAP_END);
 #endif
+    m55_boot_trace_stage(0x31);
 
     /* pin driver initialization is open by default */
 #ifdef RT_USING_PIN
@@ -108,14 +111,25 @@ rt_weak void rt_hw_board_init()
 #ifdef RT_USING_SERIAL
     rt_hw_uart_init();
 #endif
+    m55_boot_trace_stage(0x32);
 
     /* set the shell console output device */
 #if defined(RT_USING_CONSOLE) && defined(RT_USING_DEVICE)
-    rt_console_set_device(RT_CONSOLE_DEVICE_NAME);
+    {
+        rt_device_t console_dev;
+
+        m55_boot_trace_stage(0x321);
+        console_dev = rt_device_find(RT_CONSOLE_DEVICE_NAME);
+        m55_boot_trace_data(5, (uint32_t)console_dev);
+        m55_boot_trace_stage(0x322);
+        rt_console_set_device(RT_CONSOLE_DEVICE_NAME);
+    }
 #endif
+    m55_boot_trace_stage(0x33);
 
     /* board underlying hardware initialization */
 #ifdef RT_USING_COMPONENTS_INIT
     rt_components_board_init();
 #endif
+    m55_boot_trace_stage(0x34);
 }

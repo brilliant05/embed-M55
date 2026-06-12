@@ -45,6 +45,7 @@
 #endif
 
 void cy_bsp_all_init(void);
+void m55_boot_trace_stage(uint32_t stage);
+void m55_boot_trace_data(uint32_t index, uint32_t value);
 
 #endif
-

@@ -21,6 +21,10 @@
 #include <rtthread.h>
 
 #ifdef RT_USING_USER_MAIN
+extern void m55_boot_trace_stage(rt_uint32_t stage);
+#endif
+
+#ifdef RT_USING_USER_MAIN
     #ifndef RT_MAIN_THREAD_STACK_SIZE
         #define RT_MAIN_THREAD_STACK_SIZE     2048
     #endif /* RT_MAIN_THREAD_STACK_SIZE */
@@ -183,7 +187,9 @@ void main_thread_entry(void *parameter)
 
 #ifdef RT_USING_COMPONENTS_INIT
     /* RT-Thread components initialization */
+    m55_boot_trace_stage(0x3A);
     rt_components_init();
+    m55_boot_trace_stage(0x3B);
 #endif /* RT_USING_COMPONENTS_INIT */
 
 #ifdef RT_USING_SMP
@@ -243,13 +249,16 @@ int rtthread_startup(void)
     rt_hw_board_init();
 
     /* show RT-Thread version */
+    m55_boot_trace_stage(0x35);
     rt_show_version();
 
     /* timer system initialization */
     rt_system_timer_init();
+    m55_boot_trace_stage(0x36);
 
     /* scheduler system initialization */
     rt_system_scheduler_init();
+    m55_boot_trace_stage(0x37);
 
 #ifdef RT_USING_SIGNALS
     /* signal system initialization */
@@ -258,12 +267,14 @@ int rtthread_startup(void)
 
     /* create init_thread */
     rt_application_init();
+    m55_boot_trace_stage(0x38);
 
     /* timer thread initialization */
     rt_system_timer_thread_init();
 
     /* idle thread initialization */
     rt_thread_idle_init();
+    m55_boot_trace_stage(0x39);
 
 #ifdef RT_USING_SMP
     rt_hw_spin_lock(&_cpus_lock);

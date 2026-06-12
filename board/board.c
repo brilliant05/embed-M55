@@ -18,12 +18,25 @@
 #define M55_BOOT_TRACE_ADDR     ((volatile uint32_t *)0x261FF000UL)
 #define M55_BOOT_TRACE_MAGIC    0x4D353542UL
 
-static void m55_boot_trace(uint32_t stage)
+void m55_boot_trace_stage(uint32_t stage)
 {
     M55_BOOT_TRACE_ADDR[0] = M55_BOOT_TRACE_MAGIC;
     M55_BOOT_TRACE_ADDR[1] = stage;
     M55_BOOT_TRACE_ADDR[2]++;
     M55_BOOT_TRACE_ADDR[3] = (uint32_t)__builtin_return_address(0);
+}
+
+void m55_boot_trace_data(uint32_t index, uint32_t value)
+{
+    if (index < 8U)
+    {
+        M55_BOOT_TRACE_ADDR[index] = value;
+    }
+}
+
+static void m55_boot_trace(uint32_t stage)
+{
+    m55_boot_trace_stage(stage);
 }
 
 void cy_bsp_all_init(void)

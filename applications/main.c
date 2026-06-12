@@ -24,17 +24,6 @@
 /* UI initialization timeout (ms) */
 #define UI_INIT_TIMEOUT_MS  5000
 
-#define M55_BOOT_TRACE_ADDR     ((volatile rt_uint32_t *)0x261FF000UL)
-#define M55_BOOT_TRACE_MAGIC    0x4D353542UL
-
-static void m55_boot_trace(rt_uint32_t stage)
-{
-    M55_BOOT_TRACE_ADDR[0] = M55_BOOT_TRACE_MAGIC;
-    M55_BOOT_TRACE_ADDR[1] = stage;
-    M55_BOOT_TRACE_ADDR[2]++;
-    M55_BOOT_TRACE_ADDR[3] = (rt_uint32_t)__builtin_return_address(0);
-}
-
 /*****************************************************************************
  * External Function Declarations
  *****************************************************************************/
@@ -55,7 +44,7 @@ extern int scene_snapshot_client_init(void);
 
 int main(void)
 {
-    m55_boot_trace(0x40);
+    m55_boot_trace_stage(0x40);
     LOG_I("Cortex-M55 started");
 #ifdef BSP_USING_XiaoZhi
     /* Initialize UI subsystem */
