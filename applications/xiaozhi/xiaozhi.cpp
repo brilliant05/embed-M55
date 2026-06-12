@@ -37,8 +37,8 @@
 #define WAKEWORD_INIT_FLAG_RESET 0
 #define TTS_SENTENCE_END_IDLE_MS 30000
 #define TTS_SENTENCE_END_FALLBACK_MS 8000
-#define TTS_MEDIA_SOFT_IDLE_MS 20000
-#define TTS_MEDIA_HARD_TIMEOUT_MS 120000
+#define TTS_MEDIA_SOFT_IDLE_MS 60000
+#define TTS_MEDIA_HARD_TIMEOUT_MS 240000
 #define TTS_STOP_DRAIN_TIMEOUT_MS 1500
 #define TTS_STOP_DRAIN_SETTLE_MS 80
 
@@ -803,6 +803,9 @@ void xz_event_thread_entry(void *param)
                         LOG_D("TTS media guard soft idle, elapsed=%u ms idle=%u ms",
                               (unsigned int)media_elapsed_ms,
                               (unsigned int)idle_elapsed_ms);
+                        xz_restart_tts_idle_timer(TTS_MEDIA_SOFT_IDLE_MS,
+                                                  "media soft idle");
+                        continue;
                     }
                     else
                     {

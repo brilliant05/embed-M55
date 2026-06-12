@@ -15,17 +15,32 @@
 #define WIFI_OE_CTRL            GET_PIN(16, 3)
 #define WIFI_WL_REG_OE_CTRL     GET_PIN(11, 6)
 #define CTRL                    GET_PIN(7, 2)
+#define M55_BOOT_TRACE_ADDR     ((volatile uint32_t *)0x261FF000UL)
+#define M55_BOOT_TRACE_MAGIC    0x4D353542UL
+
+static void m55_boot_trace(uint32_t stage)
+{
+    M55_BOOT_TRACE_ADDR[0] = M55_BOOT_TRACE_MAGIC;
+    M55_BOOT_TRACE_ADDR[1] = stage;
+    M55_BOOT_TRACE_ADDR[2]++;
+    M55_BOOT_TRACE_ADDR[3] = (uint32_t)__builtin_return_address(0);
+}
 
 void cy_bsp_all_init(void)
 {
     cy_rslt_t result;
 
+    m55_boot_trace(0x20);
+
     /* Initialize the device and board peripherals */
     result = cybsp_init();
+    M55_BOOT_TRACE_ADDR[4] = (uint32_t)result;
+    m55_boot_trace(0x21);
 
     /* Board init failed. Stop program execution */
     if (result != CY_RSLT_SUCCESS)
     {
+        m55_boot_trace(0x2F);
         CY_ASSERT(0);
     }
     
@@ -34,7 +49,9 @@ void cy_bsp_all_init(void)
 void _start(void)
 {
     extern int entry(void);
+    m55_boot_trace(0x10);
     entry();
+    m55_boot_trace(0x11);
     while (1);
     __builtin_unreachable();
 }

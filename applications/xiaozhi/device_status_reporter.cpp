@@ -586,7 +586,9 @@ static void device_status_report_thread(void *parameter)
 
     while (1)
     {
-        if ((s_report_url[0] != '\0') && (wifi_manager_is_connected() || rt_wlan_is_connected()))
+        if ((s_report_url[0] != '\0') &&
+                (g_app.state != kDeviceStateSpeaking) &&
+                (wifi_manager_is_connected() || rt_wlan_is_connected()))
         {
             (void)device_status_report_now();
         }

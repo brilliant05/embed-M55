@@ -452,7 +452,8 @@ static void sos_profile_thread_entry(void *parameter)
     rt_thread_mdelay(5000);
     while (1)
     {
-        if (wifi_manager_is_connected() || rt_wlan_is_connected())
+        if ((g_app.state != kDeviceStateSpeaking) &&
+                (wifi_manager_is_connected() || rt_wlan_is_connected()))
         {
             if (sos_service_fetch_profile() == RT_EOK)
             {
