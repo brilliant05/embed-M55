@@ -37,10 +37,11 @@
 #define TTS_SENTENCE_END_IDLE_MS 6000
 #define TTS_SENTENCE_END_FALLBACK_MS 4000
 #define TTS_QUESTION_FALLBACK_MS 3000
-#define TTS_MEDIA_SOFT_IDLE_MS 15000
+#define TTS_MEDIA_SOFT_IDLE_MS 30000
 #define TTS_MEDIA_HARD_TIMEOUT_MS 120000
 #define TTS_STOP_DRAIN_TIMEOUT_MS 1500
 #define TTS_STOP_DRAIN_SETTLE_MS 80
+#define SOS_SHORT_CANCEL_GUARD_MS 1500
 
 /* Global application state */
 xiaozhi_app_t g_app =
@@ -72,6 +73,7 @@ static volatile rt_tick_t s_tts_media_guard_start_tick = 0;
 static volatile rt_bool_t s_tts_local_abort_active = RT_FALSE;
 static volatile rt_bool_t s_tts_last_sentence_prompt = RT_FALSE;
 static volatile rt_tick_t s_listen_start_tick = 0;
+static volatile rt_tick_t s_sos_last_trigger_tick = 0;
 
 #include "ui/xiaozhi_ui.h"
 #include "iot/iot_c_api.h"
@@ -660,6 +662,13 @@ static void xz_handle_button_short_press(void)
 {
     if (sos_service_is_active())
     {
+        if ((s_sos_last_trigger_tick != 0) &&
+            (xz_elapsed_ms_since(s_sos_last_trigger_tick) < SOS_SHORT_CANCEL_GUARD_MS))
+        {
+            LOG_D("Ignore short press cancel just after SOS trigger");
+            return;
+        }
+
         (void)sos_service_cancel();
         return;
     }
@@ -781,6 +790,7 @@ void xz_event_thread_entry(void *param)
                 s_button_long_handled = RT_TRUE;
                 g_app.pending_listen_start = RT_FALSE;
                 g_app.pending_play_wake_sound = RT_FALSE;
+                s_sos_last_trigger_tick = rt_tick_get();
                 (void)sos_service_trigger(SOS_TRIGGER_BUTTON_LONG_PRESS);
             }
         }
