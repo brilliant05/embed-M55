@@ -10,6 +10,7 @@
 
 #include "device_status_reporter.h"
 #include "xiaozhi.h"
+#include "adc/adc.h"
 #include "webnet/wifi_manager.h"
 
 #include <cJSON.h>
@@ -254,6 +255,7 @@ static char *device_status_build_json(void)
     char ip_address[32];
     const char *device_code;
     char *payload;
+    int battery_level;
     rt_bool_t wifi_connected;
 
     root = cJSON_CreateObject();
@@ -277,6 +279,11 @@ static char *device_status_build_json(void)
     if (wifi_connected)
     {
         cJSON_AddNumberToObject(root, "signalStrength", rt_wlan_get_rssi());
+    }
+    battery_level = xiaozhi_adc_get_battery_level();
+    if (battery_level >= 0)
+    {
+        cJSON_AddNumberToObject(root, "batteryLevel", battery_level);
     }
     cJSON_AddNumberToObject(root, "uptimeSeconds", (double)(rt_tick_get() / RT_TICK_PER_SECOND));
 

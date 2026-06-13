@@ -1,6 +1,7 @@
 #include <rtdevice.h>
 #include <rtthread.h>
 #include "drv_gpio.h"
+#include "adc.h"
 
 #define ADC_CTRL           GET_PIN(8, 4)
 #define ADC_DEV_NAME       "adc1"
@@ -26,6 +27,64 @@ static rt_thread_t adc_check_tid = RT_NULL;
 
 extern void xiaozhi_ui_update_adc(char* string);
 extern void poweroff(void);
+
+static int adc_raw_to_battery_level(rt_uint32_t raw)
+{
+    rt_uint32_t span;
+
+    if (raw < ADC_RAW_2V0)
+    {
+        return -1;
+    }
+    if (raw <= ADC_RAW_3V6)
+    {
+        return 0;
+    }
+    if (raw >= ADC_RAW_4V2)
+    {
+        return 100;
+    }
+
+    span = ADC_RAW_4V2 - ADC_RAW_3V6;
+    return (int)(((raw - ADC_RAW_3V6) * 100 + span / 2) / span);
+}
+
+int xiaozhi_adc_get_battery_level(void)
+{
+    rt_adc_device_t adc_dev;
+    rt_uint32_t sum = 0;
+    rt_uint32_t avg;
+    int i;
+
+    rt_pin_mode(ADC_CTRL, PIN_MODE_OUTPUT);
+    rt_pin_write(ADC_CTRL, PIN_HIGH);
+
+    adc_dev = (rt_adc_device_t)rt_device_find(ADC_DEV_NAME);
+    if (adc_dev == RT_NULL)
+    {
+        return -1;
+    }
+
+    if (rt_adc_enable(adc_dev, ADC_CHANNEL) != RT_EOK)
+    {
+        return -1;
+    }
+
+    for (i = 0; i < 4; i++)
+    {
+        (void)rt_adc_read(adc_dev, ADC_CHANNEL);
+        rt_thread_mdelay(2);
+    }
+
+    for (i = 0; i < 8; i++)
+    {
+        sum += rt_adc_read(adc_dev, ADC_CHANNEL);
+        rt_thread_mdelay(2);
+    }
+
+    avg = sum / 8;
+    return adc_raw_to_battery_level(avg);
+}
 
 static void lcd_backlight_on(void)
 {
