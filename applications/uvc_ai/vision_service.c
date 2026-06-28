@@ -465,6 +465,11 @@ static void vision_update_detection(void)
         return;
     }
 
+    if (uvc_app_is_capture_only())
+    {
+        return;
+    }
+
     if (!s_auto_stop_armed)
     {
         vision_adopt_external_camera_session();

@@ -45,6 +45,11 @@ int uvc_app_stop(void);
 rt_bool_t uvc_app_is_running(void);
 
 /**
+ * @brief Query whether the active UVC stream is only capturing one frame.
+ */
+rt_bool_t uvc_app_is_capture_only(void);
+
+/**
  * @brief Capture the next YUYV frame from the active stream.
  * @return 0 on success, negative on error
  */

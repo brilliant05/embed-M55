@@ -298,19 +298,21 @@ static void uvc_snapshot_drain_done(void)
     }
 }
 
-static void uvc_snapshot_try_capture(struct usbh_videoframe *frame, uint16_t width, uint16_t height)
+static rt_bool_t uvc_snapshot_try_capture(struct usbh_videoframe *frame, uint16_t width, uint16_t height)
 {
+    rt_bool_t captured = RT_FALSE;
+
     if ((uvc_snapshot_lock == RT_NULL) || (uvc_snapshot_done == RT_NULL) ||
         (frame == RT_NULL))
     {
-        return;
+        return RT_FALSE;
     }
 
     rt_mutex_take(uvc_snapshot_lock, RT_WAITING_FOREVER);
     if (!uvc_snapshot_request.pending)
     {
         rt_mutex_release(uvc_snapshot_lock);
-        return;
+        return RT_FALSE;
     }
 
     if ((frame->frame_format != USBH_VIDEO_FORMAT_UNCOMPRESSED) ||
@@ -318,7 +320,7 @@ static void uvc_snapshot_try_capture(struct usbh_videoframe *frame, uint16_t wid
         (frame->frame_size == 0U))
     {
         rt_mutex_release(uvc_snapshot_lock);
-        return;
+        return RT_FALSE;
     }
 
     if (frame->frame_size > uvc_snapshot_request.buffer_len)
@@ -332,11 +334,13 @@ static void uvc_snapshot_try_capture(struct usbh_videoframe *frame, uint16_t wid
         uvc_snapshot_request.width = width;
         uvc_snapshot_request.height = height;
         uvc_snapshot_request.result = RT_EOK;
+        captured = RT_TRUE;
     }
 
     uvc_snapshot_request.pending = RT_FALSE;
     rt_sem_release(uvc_snapshot_done);
     rt_mutex_release(uvc_snapshot_lock);
+    return captured;
 }
 
 static void uvc_snapshot_abort_pending(int result)
@@ -387,8 +391,8 @@ static void uvc_frame_thread_entry(void *arg)
     int ret;
     uint16_t stream_w;
     uint16_t stream_h;
+    rt_bool_t snapshot_captured;
 
-    /* initialise display output */
     uvc_display_init();
     if (uvc_ai_enabled)
     {
@@ -430,15 +434,18 @@ static void uvc_frame_thread_entry(void *arg)
 
         usbh_video_stream_get_info(&stream_w, &stream_h, RT_NULL);
 
-        /* Show camera first; AI inference (~700ms) must not block LCD refresh. */
-        uvc_display_frame(frame,
-                          stream_w ? stream_w : uvc_cam_w,
-                          stream_h ? stream_h : uvc_cam_h);
-        uvc_display_fps_record();
+        snapshot_captured = uvc_snapshot_try_capture(frame,
+                                                     stream_w ? stream_w : uvc_cam_w,
+                                                     stream_h ? stream_h : uvc_cam_h);
 
-        uvc_snapshot_try_capture(frame,
-                                 stream_w ? stream_w : uvc_cam_w,
-                                 stream_h ? stream_h : uvc_cam_h);
+        if (uvc_ai_enabled || snapshot_captured)
+        {
+            /* Capture-only mode draws exactly the frame copied for upload. */
+            uvc_display_frame(frame,
+                              stream_w ? stream_w : uvc_cam_w,
+                              stream_h ? stream_h : uvc_cam_h);
+            uvc_display_fps_record();
+        }
 
         if (uvc_ai_enabled)
         {
@@ -463,6 +470,11 @@ static void uvc_frame_thread_entry(void *arg)
 rt_bool_t uvc_app_is_running(void)
 {
     return uvc_app_running ? RT_TRUE : RT_FALSE;
+}
+
+rt_bool_t uvc_app_is_capture_only(void)
+{
+    return (uvc_app_running && !uvc_ai_enabled) ? RT_TRUE : RT_FALSE;
 }
 
 static int uvc_app_start_internal(uint8_t fmt, uint16_t w, uint16_t h, rt_bool_t enable_ai)

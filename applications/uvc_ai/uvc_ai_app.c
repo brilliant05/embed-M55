@@ -428,9 +428,13 @@ static int16_t uvc_ai_app_map_y_to_lcd(const uvc_display_overlay_info_t *info, i
         return 0;
     }
 
-    y = uvc_ai_app_clamp_i16(ai_y, 0, (int32_t)UVC_AI_IMAGE_HEIGHT - 1);
-    y = (y * (int32_t)info->src_height) / (int32_t)UVC_AI_IMAGE_HEIGHT;
-    y = (y * (int32_t)info->dst_height) / (int32_t)info->src_height + (int32_t)info->dst_y_offset;
+    /*
+     * The 320x240 camera frame occupies model rows 0..239; rows 240..319
+     * are bottom padding. Map only the real camera region to the preview.
+     */
+    y = uvc_ai_app_clamp_i16(ai_y, 0, (int32_t)info->src_height - 1);
+    y = (y * (int32_t)info->dst_height) / (int32_t)info->src_height +
+        (int32_t)info->dst_y_offset;
 
     return uvc_ai_app_clamp_i16(y, 0, (int32_t)info->lcd_height - 1);
 }

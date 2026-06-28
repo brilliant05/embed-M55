@@ -29,6 +29,7 @@
 #define SCENE_SNAPSHOT_THREAD_PRIO        24
 #define SCENE_SNAPSHOT_POLL_MS            5000
 #define SCENE_SNAPSHOT_HTTP_TIMEOUT_MS    20000
+#define SCENE_SNAPSHOT_UPLOAD_TIMEOUT_MS  65000
 #define SCENE_SNAPSHOT_URL_LEN            256
 #define SCENE_SNAPSHOT_JSON_BUF_LEN       2048
 #define SCENE_SNAPSHOT_QUERY_LEN          160
@@ -39,6 +40,7 @@
 #define SCENE_SNAPSHOT_MULTIPART_EXTRA    2048
 #define SCENE_SNAPSHOT_BOUNDARY_LEN       48
 #define SCENE_SNAPSHOT_CAPTURE_TIMEOUT_MS 10000
+#define SCENE_SNAPSHOT_PREVIEW_MS         1500
 
 typedef struct
 {
@@ -340,6 +342,10 @@ static int scene_snapshot_capture_frame(uint8_t **frame,
                                SCENE_SNAPSHOT_CAPTURE_TIMEOUT_MS);
     if (started_here)
     {
+        if (ret == RT_EOK)
+        {
+            rt_thread_mdelay(SCENE_SNAPSHOT_PREVIEW_MS);
+        }
         (void)uvc_app_stop();
     }
 
@@ -441,7 +447,7 @@ static int scene_snapshot_upload_frame(const uint8_t *frame,
         return -RT_ENOMEM;
     }
 
-    webclient_set_timeout(session, SCENE_SNAPSHOT_HTTP_TIMEOUT_MS);
+    webclient_set_timeout(session, SCENE_SNAPSHOT_UPLOAD_TIMEOUT_MS);
     webclient_header_fields_add(session, "Content-Type: multipart/form-data; boundary=%s\r\n", boundary);
     webclient_header_fields_add(session, "Content-Length: %d\r\n", (int)offset);
 

@@ -1,146 +1,187 @@
-# XiaoZhi Sample Project
+# Edgi_Talk_M55_XiaoZhi — Blind Assistance M55 Application
 
-**中文** | [**English**](./README.md)
+[**中文**](./README_zh.md) | **English**
 
-## Introduction
-
-This sample project is based on the **Edgi-Talk platform**, demonstrating the **basic functions of the XiaoZhi voice interaction device**, running on the **RT-Thread real-time operating system**.
-With this project, users can quickly verify the device’s **WiFi connection**, **button wake-up**, and **voice interaction** capabilities, providing a fundamental reference for further application development.
-
-## Software Description
-
-* The project is developed based on the **Edgi-Talk** platform.
-* The sample includes the following functions:
-
-  * WiFi connection and status display
-  * Button wake-up and voice interaction
-  * Device state management (standby, listening, sleep, etc.)
-
-## Usage
-n> **⚠️ Note:** This project requires **RT-Thread Studio 2.2.9** or higher.
-
-### Prepare Wi-Fi resources (first-time setup)
-
-The Wi-Fi host driver loads three blobs (firmware `.bin`, regulatory `.clm_blob`, and board-specific `nvram.txt`) from FAL before it can power up the radio. These files live outside the application image, so flashing a new binary will not refresh them automatically. The default bundles for Edgi-Talk live in the workspace root under `resources/`.
-
-- Keep `WHD_RESOURCES_IN_EXTERNAL_STORAGE_FAL` enabled in menuconfig and make sure the FAL table provides the `whd_firmware`, `whd_clm`, and `whd_nvram` partitions (the defaults reserve 512 KB + 32 KB + 32 KB of on-chip flash).
-- Attach a serial terminal, reboot into the `msh` prompt, and run the download helper for each partition:
+CM55 firmware for the **Blind Assistance System** on **Edgi-Talk (PSoC Edge E84)**. It runs **XiaoZhi voice** (WebSocket/Opus), **DeepCraft traffic-light vision**, **SOS**, **status/scene snapshot HTTP reporting**, and **LVGL UI**. Wake-word detection lives on [`Edgi_Talk_M33_Audio`](../Edgi_Talk_M33_Audio/) and reaches M55 via **IPC** .
 
 ```
+M33 XZ_IPC_WAKE ──► XiaoZhi WebSocket/Opus ──► XiaoZhi cloud
+                         │
+                    MCP Gateway (local PC) ──► Backend REST
+                         │
+                    WiFi HTTP ──► status / events / snapshots
+                         │
+                    Vue caregiver UI ◄── WebSocket
+```
+
+---
+
+## System Role
+
+| Project | Core | Role |
+|---------|------|------|
+| [`Edgi_Talk_M33_Audio`](../Edgi_Talk_M33_Audio/) | CM33 | Edge Impulse wake + IPC |
+| **This repo** | CM55 | Voice app, vision, SOS, reporting, LVGL |
+| [`Blind_Assistance_MCP_Gateway`](../Blind_Assistance_MCP_Gateway/) | Local PC | XiaoZhi MCP → backend APIs |
+| [`Blind_Assistance_System_Backend`](../Blind_Assistance_System_Backend/) | Cloud | Spring Boot + MySQL + WebSocket |
+| [`Blind_Assistance_System_Fornt`](../Blind_Assistance_System_Fornt/) | Browser | Vue 3 caregiver UI |
+
+---
+
+## Features
+
+### Voice (XiaoZhi cloud)
+
+| Feature | Key files | Notes |
+|---------|-----------|-------|
+| WebSocket + Opus | `xiaozhi/xiaozhi.cpp`, `xiaozhi_audio.cpp` | `api.tenclass.net`, `/xiaozhi/v1/` |
+| State machine | `xiaozhi.h` | Idle / Connecting / Listening / Speaking / … |
+| M33 wake | `xiaozhi_m33_wake_ipc.cpp` | `XZ_IPC_WAKE` → `xz_wakeword_detected_callback()` |
+| On-device MCP | `mcp/mcp_server.cpp`, `mcp/vision_tools.cpp` | Volume, emoji, LED, camera tools |
+| Cloud MCP | Via XiaoZhi → MCP Gateway | SOS, notifications, environment ( **primary business path** ) |
+
+STT text in `xiaozhi.cpp` is **log-only** today — no local guardian/vision/sos voice handlers.
+
+### Vision (two distinct tasks)
+
+| Task | Implementation | Notes |
+|------|----------------|-------|
+| **Local traffic lights** | `uvc_ai/vision_service.c` + DeepCraft | YUYV 320×240 → RGB 320×320; offline wav announce |
+| **Open-scene description** | `scene_snapshot_client.cpp` + backend Qwen-VL | Upload JPEG → cloud analysis → frontend/MCP |
+
+### HTTP to backend
+
+| Module | Interval / trigger | API |
+|--------|-------------------|-----|
+| Status reporter | 30 s | `POST /device/status/report` |
+| Command poll | 5 s | `GET /device/command/poll` |
+| SOS | Long-press button | `POST /device/event/report` |
+| Caregiver notify | MCP / MSH test | `POST /notification/device/send` |
+
+Config file: `/flash/device_status_config.json` (`reportUrl`, `deviceCode`).
+
+### Other
+
+| Feature | Notes |
+|---------|-------|
+| WiFi provisioning | AP mode, web UI at `192.168.169.1` |
+| LVGL UI | Status, TTS, 3D emoji, provisioning, camera preview, SOS overlay |
+| Button SW2 | Short: voice/reconnect; double: UVC vision; long: SOS |
+
+---
+
+## Boot Sequence (`applications/main.c`)
+
+1. `xiaozhi_ui_init()` / `xiaozhi_ui_wait_ready()`
+2. `wifi_manager_init()`
+3. After STA up: `ws_xiaozhi_init()`
+4. `usbh_initialize()` + `vision_service_init()`
+5. `device_status_reporter_init()`
+6. `scene_snapshot_client_init()`
+
+---
+
+## Build & Flash
+
+### Requirements
+
+- RT-Thread Studio **2.2.9+**
+- `arm-none-eabi-gcc` (GNU Arm 13.x recommended)
+
+### Build
+
+```powershell
+cd Edgi_Talk_M55_XiaoZhi
+$env:RTT_EXEC_PATH = "<GNU-Arm-toolchain-bin>"
+scons -j8
+```
+
+Optional: run `python build_libs.py` after a full build to cache `libopus.a` / `libedge_impulse.a`.
+
+### Flash order (mandatory)
+
+```
+CM33 Secure → CM33 Non-Secure (M33_Audio) → CM55 (this project)
+```
+
+M33 must enable **CM55 Core** and **BSP_USING_IPC**. See [`Edgi_Talk_M33_Audio/README.md`](../Edgi_Talk_M33_Audio/README.md).
+
+---
+
+## First-Time Setup
+
+### 1. WHD WiFi blobs (required once)
+
+```text
 whd_res_download whd_firmware
 whd_res_download whd_clm
 whd_res_download whd_nvram
 ```
 
-Each command switches to YMODEM mode. Use a terminal that supports YMODEM upload (Xshell) to send the matching files from the top-level `resources/` directory .
-- Wait for the `Download … success` message before moving to the next partition.
-- Power-cycle or reset the board after the three transfers so Wi-Fi starts with the freshly stored blobs. Re-run the command whenever you update the firmware/CLM/NVRAM bundle.
+YMODEM upload files from `resources/`. Reflash app firmware does **not** refresh these partitions.
 
 ![wifi](figures/wifi.gif)
 
-### 1. First-time setup (AP configuration)
+### 2. AP provisioning
 
-1. When the development board starts, it will enter **AP mode**.
-   Connect your phone or computer to the device hotspot (password shown on the screen):
+Connect to device AP → browse **192.168.169.1** → join 2.4 GHz WiFi → wait for **Standby** on screen.
 
-   ![alt text](figures/4.png)
+### 3. XiaoZhi account
 
-2. After a successful connection, open a browser and enter **192.168.169.1** to access the configuration interface:
+Bind at [xiaozhi.me](https://xiaozhi.me/); press **SW2** to show verification code.
 
-3. Click **Scan** to search for nearby Wi-Fi hotspots:
+### 4. Wake sources
 
-   ![alt text](figures/6.png)
+- **Voice**: say wake phrase (M33 Edge Impulse, ≥80% confidence)
+- **Button**: short-press SW2 (`GET_PIN(8,3)`)
 
-4. After the WiFi connection is successful, the following page will be displayed:
+### 5. Backend (optional)
 
-   ![alt text](figures/7.png)
-
-5. When the device screen shows **“Standby”**, it means voice interaction is ready:
-
-   ![alt text](figures/8.png)
-
-> **Tip:** Press the **first user button** on the development board to enter voice input. After waiting 1–2 seconds, XiaoZhi will automatically respond.
-
-## XiaoZhi Expression Meaning
-
-### 1. Connecting (please wait)
-
-![alt text](figures/9.png)
-
-### 2. Monitoring (press the button to start talking)
-
-![alt text](figures/10.png)
-
-### 3. Listening (processing your speech)
-
-![alt text](figures/11.png)
-
-### 4. Speaking (XiaoZhi is responding to you)
-
-![alt text](figures/12.png)
-
-### 5. Sleep mode (low power)
-
-![alt text](figures/13.png)
-
-> To exit sleep: press the button → wait for “Standby” → interaction becomes available.
-
-### Running Effect
-
-* After flashing, the device will start the sample automatically on power-up.
-* Press the top button once to enter the **Listening** state and interact with the device.
-  ![alt text](figures/3.png)
-
-## Notes
-
-> **⚠️ Note:** This project requires **RT-Thread Studio 2.2.9** or higher.
-
-* For first-time use, visit the [XiaoZhi official website](https://xiaozhi.me/) to complete backend binding.
-  ![alt text](figures/2.png)
-  Press the user button to display the verification code on the screen.
-
-* Please ensure the WiFi SSID and password are correct and that you are using a **2.4GHz network**.
-
-* The device requires an Internet connection to function properly.
-
-* If you need to modify the **graphical configuration**, use the following tools:
-
-```
-tools/device-configurator/device-configurator.exe
-libs/TARGET_APP_KIT_PSE84_EVAL_EPC2/config/design.modus
-```
-
-* Save changes and regenerate code after modification.
-
-## Startup Sequence
-
-```
-+------------------+
-|   Secure M33     |
-|  (Secure Core)   |
-+------------------+
-          |
-          v
-+------------------+
-|       M33        |
-| (Non-Secure Core)|
-+------------------+
-          |
-          v
-+-------------------+
-|       M55         |
-| (Application Core)|
-+-------------------+
-```
-
-⚠️ Flash in this order strictly to ensure proper operation.
+Write `/flash/device_status_config.json` before status reporting and scene snapshots work with the caregiver stack.
 
 ---
 
-* If the example does not run, first compile and flash **Edgi_Talk_M33_Blink_LED**.
-* To enable M55:
+## Button & Vision
 
-```
-RT-Thread Settings --> Hardware --> select SOC Multi Core Mode --> Enable CM55 Core
-```
-![config](figures/config.png)
+| Gesture | Action |
+|---------|--------|
+| Short SW2 | Voice session / reconnect; cancel SOS if active |
+| Double SW2 | Toggle UVC traffic-light vision |
+| Long ~2 s | SOS → critical event to backend |
+
+Vision constants: conf **≥ 0.60**, **3** stable frames, UVC **320×240**, model **320×320** RGB.
+
+---
+
+## Common MSH Commands
+
+`device_status_url` · `device_status_code` · `device_status_report` · `vision_start/stop/status` · `usbh_uvc_start/stop` · `scene_snapshot_now` · `sos_*` · `guardian_send` · `m33_wake_resume_cmd`
+
+---
+
+## On-Device MCP Tools
+
+`self.audio_speaker.*` · `self.screen.*` · `self.led.set` · `self.vision.*` — see `applications/xiaozhi/mcp/`.
+
+Voice-driven SOS / notifications / environment use **MCP Gateway**, not local STT keyword routing.
+
+---
+
+## Key Directories
+
+| Path | Purpose |
+|------|---------|
+| `applications/xiaozhi/` | Voice stack, UI, WiFi, SOS, reporters |
+| `applications/uvc_ai/` | Vision service |
+| `libraries/Common/deepcraft_ai/` | DeepCraft `IMAI_*` model |
+| `libraries/Common/board/ports/usb/` | CherryUSB UVC host |
+
+Model classes: `red_light`, `green_light` only.
+
+---
+
+
+
+## License
+
+RT-Thread: Apache-2.0. Third-party packages under their own licenses.
